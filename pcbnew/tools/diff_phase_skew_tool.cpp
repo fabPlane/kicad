@@ -79,6 +79,8 @@ void DIFF_PHASE_SKEW_TOOL::Reset( const RESET_REASON aReason )
     delete m_router;
     delete m_iface; // Delete after m_router because PNS::NODE dtor needs m_ruleResolver
 
+    m_viewOverlay.reset();
+
     if( aReason == RESET_REASON::SHUTDOWN )
     {
         m_router = nullptr;
@@ -1576,7 +1578,7 @@ void DIFF_PHASE_SKEW_TOOL::reversePath( PNS::ITEM_SET& aPath, PNS::SOLID** aStar
         if( ( *itr )->Kind() == PNS::ITEM::LINE_T )
         {
             PNS::LINE* l = dyn_cast<PNS::LINE*>( *itr );
-            wxASSERT( l != nullptr );
+            wxCHECK2( l != nullptr, continue );
 
             if( l != nullptr )
                 l->Reverse();

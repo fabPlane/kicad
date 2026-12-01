@@ -52,10 +52,6 @@
 #include <panel_symbol_pin_map.h>
 
 
-wxDEFINE_EVENT( SYMBOL_DELAY_FOCUS, wxCommandEvent );
-wxDEFINE_EVENT( SYMBOL_DELAY_SELECTION, wxCommandEvent );
-
-
 enum PIN_TABLE_COL_ORDER
 {
     COL_NUMBER,
@@ -321,18 +317,35 @@ DIALOG_SYMBOL_PROPERTIES::DIALOG_SYMBOL_PROPERTIES( SCH_EDIT_FRAME* aParent, SCH
         m_pinMapPanel( nullptr )
 {
     m_symbol = aSymbol;
-    LIB_SYMBOL* libSymbol = m_symbol->GetLibSymbolRef().get();
 
-    // GetLibSymbolRef() now points to the cached part in the schematic, which should always be
-    // there for usual cases, but can be null when opening old schematics not storing the part
-    // so we need to handle m_part == nullptr
-    // wxASSERT( m_part );
+    // GetLibSymbolRef() hands back a raw pointer into a unique_ptr owned by the schematic symbol.
+    // This dialog is quasi-modal, so the still-live schematic can free that part through
+    // SetLibSymbol() (library update, ERC, undo) while the dialog is open.  Keep a private copy
+    // alive for the dialog's lifetime instead.
+    if( LIB_SYMBOL* libSymbol = aSymbol->GetLibSymbolRef().get() )
+        m_part = std::make_unique<LIB_SYMBOL>( *libSymbol );
 
-    m_fields = new FIELDS_GRID_TABLE( this, aParent, m_fieldsGrid, m_symbol );
+    std::vector<EMBEDDED_FILES*> embeddedFilesStack;
+
+    if( m_part )
+    {
+        m_part->AppendParentEmbeddedFiles( embeddedFilesStack );
+        embeddedFilesStack.push_back( m_part->GetEmbeddedFiles() );
+    }
+
+    embeddedFilesStack.push_back( m_symbol->Schematic() );
+
+    if( m_symbol->GetEmbeddedFiles() )
+    {
+        m_embeddedFiles = new PANEL_EMBEDDED_FILES( m_notebook1, m_symbol->GetEmbeddedFiles(), 0, embeddedFilesStack );
+        m_notebook1->AddPage( m_embeddedFiles, _( "Embedded Files" ) );
+        embeddedFilesStack.push_back( m_embeddedFiles->GetLocalFiles() );
+    }
+
+    m_fields = new FIELDS_GRID_TABLE( this, aParent, m_fieldsGrid, m_symbol, m_part.get(), embeddedFilesStack );
     m_fieldsGrid->SetTable( m_fields );
     m_fieldsGrid->OverrideMinSize( 1.0, 1.0 );
-    m_fieldsGrid->PushEventHandler( new FIELDS_GRID_TRICKS( m_fieldsGrid, this,
-                                                            m_fields->GetEmbeddedFilesStack(),
+    m_fieldsGrid->PushEventHandler( new FIELDS_GRID_TRICKS( m_fieldsGrid, this, embeddedFilesStack,
                                                             [&]( wxCommandEvent& aEvent )
                                                             {
                                                                 OnAddField( aEvent );
@@ -358,16 +371,10 @@ DIALOG_SYMBOL_PROPERTIES::DIALOG_SYMBOL_PROPERTIES( SCH_EDIT_FRAME* aParent, SCH
     m_fieldsGrid->ShowHideColumns( "0 1 2 3 4 5 6 7" );
     m_shownColumns = m_fieldsGrid->GetShownColumns();
 
-    if( m_symbol->GetEmbeddedFiles() )
-    {
-        m_embeddedFiles = new PANEL_EMBEDDED_FILES( m_notebook1, m_symbol->GetEmbeddedFiles() );
-        m_notebook1->AddPage( m_embeddedFiles, _( "Embedded Files" ) );
-    }
-
     m_pinMapPanel = new PANEL_SYMBOL_PIN_MAP( m_pinMapPage );
     bPinMapPageSizer->Add( m_pinMapPanel, 1, wxEXPAND, 5 );
 
-    if( libSymbol && libSymbol->IsMultiBodyStyle() )
+    if( m_part && m_part->IsMultiBodyStyle() )
     {
         wxSizer* altPinDefsSizer = m_pinGrid->GetContainingSizer();
 
@@ -396,7 +403,7 @@ DIALOG_SYMBOL_PROPERTIES::DIALOG_SYMBOL_PROPERTIES( SCH_EDIT_FRAME* aParent, SCH
         m_pinGrid->SetTable( m_dataModel );
     }
 
-    if( libSymbol && libSymbol->IsPower() )
+    if( m_part && m_part->IsPower() )
         m_spiceFieldsButton->Hide();
 
     m_pinGrid->PushEventHandler( new GRID_TRICKS( m_pinGrid ) );
@@ -419,16 +426,9 @@ DIALOG_SYMBOL_PROPERTIES::DIALOG_SYMBOL_PROPERTIES( SCH_EDIT_FRAME* aParent, SCH
     // wxFormBuilder doesn't include this event...
     m_fieldsGrid->Bind( wxEVT_GRID_CELL_CHANGING, &DIALOG_SYMBOL_PROPERTIES::OnGridCellChanging, this );
     m_pinGrid->Bind( wxEVT_GRID_COL_SORT, &DIALOG_SYMBOL_PROPERTIES::OnPinTableColSort, this );
-    Bind( SYMBOL_DELAY_FOCUS, &DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus, this );
-    Bind( SYMBOL_DELAY_SELECTION, &DIALOG_SYMBOL_PROPERTIES::HandleDelayedSelection, this );
 
-    wxCommandEvent* evt = new wxCommandEvent( SYMBOL_DELAY_SELECTION );
-    evt->SetClientData( new VECTOR2I( 0, FDC_VALUE ) );
-    QueueEvent( evt );
-
-    evt = new wxCommandEvent( SYMBOL_DELAY_FOCUS );
-    evt->SetClientData( new VECTOR2I( 0, FDC_VALUE ) );
-    QueueEvent( evt );
+    CallAfter( &DIALOG_SYMBOL_PROPERTIES::HandleDelayedSelection, 0, FDC_VALUE );
+    CallAfter( &DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus, 0, FDC_VALUE );
 
     // Remind user that they are editing the current variant.
     wxString variantName = aParent->Schematic().GetCurrentVariant();
@@ -472,8 +472,6 @@ DIALOG_SYMBOL_PROPERTIES::~DIALOG_SYMBOL_PROPERTIES()
 
     m_fieldsGrid->Unbind( wxEVT_GRID_CELL_CHANGING, &DIALOG_SYMBOL_PROPERTIES::OnGridCellChanging, this );
     m_pinGrid->Unbind( wxEVT_GRID_COL_SORT, &DIALOG_SYMBOL_PROPERTIES::OnPinTableColSort, this );
-    Unbind( SYMBOL_DELAY_FOCUS, &DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus, this );
-    Unbind( SYMBOL_DELAY_SELECTION, &DIALOG_SYMBOL_PROPERTIES::HandleDelayedSelection, this );
 
     // Delete the GRID_TRICKS.
     m_fieldsGrid->PopEventHandler( true );
@@ -629,7 +627,10 @@ bool DIALOG_SYMBOL_PROPERTIES::TransferDataToWindow()
     {
         m_ShowPinNumButt->SetValue( libSymbol->GetShowPinNumbers() );
         m_ShowPinNameButt->SetValue( libSymbol->GetShowPinNames() );
+        m_LocalPower->SetValue( libSymbol->IsLocalPower() );
     }
+
+    m_LocalPower->Enable( libSymbol && libSymbol->IsPower() );
 
     // Set the symbol's library name.
     m_tcLibraryID->SetValue( UnescapeString( m_symbol->GetLibId().Format() ) );
@@ -639,6 +640,10 @@ bool DIALOG_SYMBOL_PROPERTIES::TransferDataToWindow()
 
     m_pinMapPanel->SetSymbol( libSymbol );
     m_pinMapPanel->TransferDataToWindow();
+
+    const bool hasSuffix = !schematic.GetRefSuffix( sheetPath ).IsEmpty();
+    m_composedRefLabel->Show( hasSuffix );
+    m_composedRef->Show( hasSuffix );
 
     m_fieldsGrid->Layout();
     Layout();
@@ -765,12 +770,20 @@ bool DIALOG_SYMBOL_PROPERTIES::Validate()
         {
             DisplayErrorMessage( this, _( "Fields must have a name." ) );
 
-            wxCommandEvent *evt = new wxCommandEvent( SYMBOL_DELAY_FOCUS );
-            evt->SetClientData( new VECTOR2I( i, FDC_VALUE ) );
-            QueueEvent( evt );
+            CallAfter( &DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus, static_cast<int>( i ), FDC_VALUE );
 
             return false;
         }
+    }
+
+    wxString base;
+    wxString msg = m_symbol->BaseRefFromUser( GetParent()->GetCurrentSheet(),
+                                              m_fields->GetField( FIELD_T::REFERENCE )->GetText(), base );
+
+    if( !msg.IsEmpty() )
+    {
+        DisplayErrorMessage( this, msg );
+        return false;
     }
 
     return true;
@@ -845,6 +858,7 @@ bool DIALOG_SYMBOL_PROPERTIES::TransferDataFromWindow()
 
     m_symbol->SetShowPinNames( m_ShowPinNameButt->GetValue() );
     m_symbol->SetShowPinNumbers( m_ShowPinNumButt->GetValue() );
+    m_symbol->SetLocalPowerProp( m_LocalPower->GetValue() );
 
     // Restore m_Flag modified by SetUnit() and other change settings from the dialog
     m_symbol->ClearFlags();
@@ -883,7 +897,8 @@ bool DIALOG_SYMBOL_PROPERTIES::TransferDataFromWindow()
 
             *tmp = field;
 
-            if( !currentVariant.IsEmpty() )
+            // References are not variant data and are set for the sheet below
+            if( !currentVariant.IsEmpty() && field.GetId() != FIELD_T::REFERENCE )
             {
                 // Restore the default field text for existing fields.
                 tmp->SetText( defaultText, &currentSheet );
@@ -922,13 +937,12 @@ bool DIALOG_SYMBOL_PROPERTIES::TransferDataFromWindow()
                           return lhs.GetOrdinal() < rhs.GetOrdinal();
                       } );
 
-    if( currentVariant.IsEmpty() )
-    {
-        // Reference has a specific initialization, depending on the current active sheet
-        // because for a given symbol, in a complex hierarchy, there are more than one
-        // reference.
-        m_symbol->SetRef( &GetParent()->GetCurrentSheet(), m_fields->GetField( FIELD_T::REFERENCE )->GetText() );
-    }
+    // Reference has a specific initialization, depending on the current active sheet
+    // because for a given symbol, in a complex hierarchy, there are more than one
+    // reference.
+    wxString base;
+    m_symbol->BaseRefFromUser( currentSheet, m_fields->GetField( FIELD_T::REFERENCE )->GetText(), base );
+    m_symbol->SetUserRef( currentSheet, base );
 
     m_symbol->SetExcludedFromSim( m_cbExcludeFromSim->IsChecked(), &currentSheet, currentVariant );
     m_symbol->SetExcludedFromBOM( m_cbExcludeFromBom->IsChecked(), &currentSheet, currentVariant );
@@ -980,9 +994,7 @@ void DIALOG_SYMBOL_PROPERTIES::OnGridCellChanging( wxGridEvent& event )
     if( control && control->GetValidator() && !control->GetValidator()->Validate( control ) )
     {
         event.Veto();
-        wxCommandEvent *evt = new wxCommandEvent( SYMBOL_DELAY_FOCUS );
-        evt->SetClientData( new VECTOR2I( event.GetRow(), event.GetCol() ) );
-        QueueEvent( evt );
+        CallAfter( &DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus, event.GetRow(), event.GetCol() );
     }
     else if( event.GetCol() == FDC_NAME )
     {
@@ -997,9 +1009,7 @@ void DIALOG_SYMBOL_PROPERTIES::OnGridCellChanging( wxGridEvent& event )
             {
                 DisplayErrorMessage( this, wxString::Format( _( "Field name '%s' already in use." ), newName ) );
                 event.Veto();
-                wxCommandEvent *evt = new wxCommandEvent( SYMBOL_DELAY_FOCUS );
-                evt->SetClientData( new VECTOR2I( event.GetRow(), event.GetCol() ) );
-                QueueEvent( evt );
+                CallAfter( &DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus, event.GetRow(), event.GetCol() );
             }
         }
     }
@@ -1011,13 +1021,12 @@ void DIALOG_SYMBOL_PROPERTIES::OnGridCellChanging( wxGridEvent& event )
 void DIALOG_SYMBOL_PROPERTIES::OnGridEditorShown( wxGridEvent& aEvent )
 {
     if( m_fields->GetFieldRow( FIELD_T::REFERENCE ) == aEvent.GetRow() && aEvent.GetCol() == FDC_VALUE )
-    {
-        wxCommandEvent* evt = new wxCommandEvent( SYMBOL_DELAY_SELECTION );
-        evt->SetClientData( new VECTOR2I( aEvent.GetRow(), aEvent.GetCol() ) );
-        QueueEvent( evt );
-    }
+        CallAfter( &DIALOG_SYMBOL_PROPERTIES::HandleDelayedSelection, aEvent.GetRow(), aEvent.GetCol() );
 
     m_editorShown = true;
+
+    // Let WX_GRID run its editor-positioning handler
+    aEvent.Skip();
 }
 
 
@@ -1207,6 +1216,26 @@ void DIALOG_SYMBOL_PROPERTIES::AdjustPinsGridColumns()
 
 void DIALOG_SYMBOL_PROPERTIES::OnUpdateUI( wxUpdateUIEvent& event )
 {
+    if( m_composedRef->IsShown() )
+    {
+        const SCH_SHEET_PATH& sheet = GetParent()->GetCurrentSheet();
+        wxString              composed;
+
+        m_symbol->BaseRefFromUser( sheet, m_fields->GetField( FIELD_T::REFERENCE )->GetText(), composed );
+
+        const SCHEMATIC& schematic = GetParent()->Schematic();
+
+        // Unannotated references are never suffixed, and a package takes the suffix it shares across sheets
+        if( !composed.EndsWith( wxS( "?" ) ) )
+            composed += schematic.GetPackageRefSuffix( m_symbol, sheet );
+
+        if( m_composedRef->GetLabelText() != composed )
+        {
+            m_composedRef->SetLabelText( composed );
+            Layout();
+        }
+    }
+
     std::bitset<64> shownColumns = m_fieldsGrid->GetShownColumns();
 
     if( shownColumns != m_shownColumns )
@@ -1219,46 +1248,44 @@ void DIALOG_SYMBOL_PROPERTIES::OnUpdateUI( wxUpdateUIEvent& event )
 }
 
 
-void DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus( wxCommandEvent& event )
+void DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus( int aRow, int aCol )
 {
-    VECTOR2I *loc = static_cast<VECTOR2I*>( event.GetClientData() );
-
-    wxCHECK_RET( loc, wxT( "Missing focus cell location" ) );
-
-    // Run the AutoColumnSizer before setting focus (as it will clear any shown cell edit control
-    // if it has to resize that column).
-    m_fieldsGrid->RecomputeGridWidths();
-
-    // Handle a delayed focus
-
-    m_fieldsGrid->SetFocus();
-    m_fieldsGrid->MakeCellVisible( loc->x, loc->y );
-    m_fieldsGrid->SetGridCursor( loc->x, loc->y );
-
-    delete loc;
-
-    CallAfter(
-            [this]()
+    // Focusing the grid before the dialog is activated would present it
+    KIPLATFORM::UI::RunWhenActive( this,
+            [this, aRow, aCol]()
             {
-                m_fieldsGrid->EnableCellEditControl( true );
+                // Run the AutoColumnSizer before setting focus (as it will clear any shown cell
+                // edit control if it has to resize that column).
+                m_fieldsGrid->RecomputeGridWidths();
+
+                // Handle a delayed focus
+
+                m_fieldsGrid->SetFocus();
+                m_fieldsGrid->MakeCellVisible( aRow, aCol );
+                m_fieldsGrid->SetGridCursor( aRow, aCol );
+
+                CallAfter(
+                        [this]()
+                        {
+                            KIPLATFORM::UI::RunWhenActive( this,
+                                    [this]()
+                                    {
+                                        m_fieldsGrid->EnableCellEditControl( true );
+                                    } );
+                        } );
             } );
 }
 
 
-void DIALOG_SYMBOL_PROPERTIES::HandleDelayedSelection( wxCommandEvent& event )
+void DIALOG_SYMBOL_PROPERTIES::HandleDelayedSelection( int aRow, int aCol )
 {
-    VECTOR2I *loc = static_cast<VECTOR2I*>( event.GetClientData() );
-
-    wxCHECK_RET( loc, wxT( "Missing focus cell location" ) );
-
     // Handle a delayed selection
-    wxGridCellEditor* cellEditor = m_fieldsGrid->GetCellEditor( loc->x, loc->y );
+    wxGridCellEditor* cellEditor = m_fieldsGrid->GetCellEditor( aRow, aCol );
 
     if( wxTextEntry* txt = dynamic_cast<wxTextEntry*>( cellEditor->GetControl() ) )
         KIUI::SelectReferenceNumber( txt );
 
     cellEditor->DecRef();   // we're done; must release
-    delete loc;
 }
 
 

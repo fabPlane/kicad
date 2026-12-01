@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <cmath>
 #include <layer_range.h>
 #include <layer_utils.h>
 #include <kiway.h>
@@ -290,28 +291,57 @@ bool padHasOverrides( const PAD* a, const PAD* b, REPORTER& aReporter )
         REPORT_MSG( _( "%s has solder paste clearance override." ), PAD_DESC( a ) );
     }
 
-    if( a->GetLocalZoneConnection() != ZONE_CONNECTION::INHERITED
-            && a->GetLocalZoneConnection() != b->GetLocalZoneConnection() )
+    bool zoneConnectionDiffers = false;
+    bool thermalGapDiffers = false;
+    bool thermalSpokeWidthDiffers = false;
+    bool thermalSpokeAngleDiffers = false;
+
+    a->Padstack().ForEachUniqueLayer(
+            [&]( PCB_LAYER_ID layer )
+            {
+                if( a->Padstack().ZoneConnection( layer ).has_value()
+                        && a->Padstack().ZoneConnection( layer ) != b->Padstack().ZoneConnection( layer ) )
+                {
+                    zoneConnectionDiffers = true;
+                }
+
+                if( a->Padstack().ThermalGap( layer ).has_value()
+                        && a->Padstack().ThermalGap( layer ) != b->Padstack().ThermalGap( layer ) )
+                {
+                    thermalGapDiffers = true;
+                }
+
+                if( a->Padstack().ThermalSpokeWidth( layer ).has_value()
+                        && a->Padstack().ThermalSpokeWidth( layer ) != b->Padstack().ThermalSpokeWidth( layer ) )
+                {
+                    thermalSpokeWidthDiffers = true;
+                }
+
+                if( a->Padstack().ThermalSpokeAngle( layer ) != b->Padstack().ThermalSpokeAngle( layer ) )
+                {
+                    thermalSpokeAngleDiffers = true;
+                }
+            } );
+
+    if( zoneConnectionDiffers )
     {
         diff = true;
         REPORT_MSG( _( "%s has zone connection override." ), PAD_DESC( a ) );
     }
 
-    if( a->GetLocalThermalGapOverride().has_value()
-            && a->GetThermalGap() != b->GetThermalGap() )
+    if( thermalGapDiffers )
     {
         diff = true;
         REPORT_MSG( _( "%s has thermal relief gap override." ), PAD_DESC( a ) );
     }
 
-    if( a->GetLocalThermalSpokeWidthOverride().has_value()
-            && a->GetLocalThermalSpokeWidthOverride() != b->GetLocalThermalSpokeWidthOverride() )
+    if( thermalSpokeWidthDiffers )
     {
         diff = true;
         REPORT_MSG( _( "%s has thermal relief spoke width override." ), PAD_DESC( a ) );
     }
 
-    if( a->GetThermalSpokeAngle() != b->GetThermalSpokeAngle() )
+    if( thermalSpokeAngleDiffers )
     {
         diff = true;
         REPORT_MSG( _( "%s has thermal relief spoke angle override." ), PAD_DESC( a ) );
@@ -324,6 +354,60 @@ bool padHasOverrides( const PAD* a, const PAD* b, REPORTER& aReporter )
     }
 
     return diff;
+}
+
+
+// A half turn leaves a pad as it was only when the pad is symmetric about its own centre, a circle ignores any turn,
+// so a flip that lands on the other of the two angles has not changed such a pad
+bool padOrientationDiffers( const PAD* a, const PAD* bLib )
+{
+    double delta = std::fmod( std::abs( a->GetFPRelativeOrientation().Normalize().AsDegrees()
+                                        - bLib->GetFPRelativeOrientation().Normalize().AsDegrees() ),
+                              360.0 );
+
+    if( delta > 180.0 )
+        delta = 360.0 - delta;
+
+    if( delta <= EPSILON_D )
+        return false;
+
+    if( a->Padstack().Mode() != bLib->Padstack().Mode()
+        || a->Padstack().Drill().shape != bLib->Padstack().Drill().shape )
+    {
+        return true;
+    }
+
+    // a slot turns with the pad even when the copper does not
+    auto roundDrill =
+            []( const PAD* aPad )
+            {
+                return aPad->GetDrillShape() == PAD_DRILL_SHAPE::CIRCLE
+                       || aPad->GetDrillSize().x == aPad->GetDrillSize().y;
+            };
+
+    bool circular = roundDrill( a ) && roundDrill( bLib );
+    bool halfTurnSymmetric = true;
+
+    for( PCB_LAYER_ID layer : a->Padstack().UniqueLayers() )
+    {
+        PAD_SHAPE shape = a->GetShape( layer );
+
+        if( shape != bLib->GetShape( layer ) )
+            return true;
+
+        circular &= shape == PAD_SHAPE::CIRCLE;
+        halfTurnSymmetric &= shape == PAD_SHAPE::CIRCLE || shape == PAD_SHAPE::RECTANGLE
+                             || shape == PAD_SHAPE::OVAL || shape == PAD_SHAPE::ROUNDRECT;
+
+        // an off-centre shape or a skewed one moves when the pad turns
+        if( a->GetOffset( layer ) != VECTOR2I( 0, 0 ) || bLib->GetOffset( layer ) != VECTOR2I( 0, 0 )
+            || a->GetDelta( layer ) != VECTOR2I( 0, 0 ) || bLib->GetDelta( layer ) != VECTOR2I( 0, 0 ) )
+        {
+            return true;
+        }
+    }
+
+    return !circular && !( halfTurnSymmetric && std::abs( delta - 180.0 ) <= EPSILON_D );
 }
 
 
@@ -372,9 +456,15 @@ bool padNeedsUpdate( const PAD* a, const PAD* bLib, REPORTER* aReporter )
           wxString::Format( _( "%s fabrication property differs." ), PAD_DESC( a ) ) );
 
     // The pad orientation, for historical reasons is the pad rotation + parent rotation.
-    TEST_D( a->GetFPRelativeOrientation().Normalize().AsDegrees(),
-            bLib->GetFPRelativeOrientation().Normalize().AsDegrees(),
-            wxString::Format( _( "%s orientation differs." ), PAD_DESC( a ) ) );
+    if( padOrientationDiffers( a, bLib ) )
+    {
+        diff = true;
+
+        if( aReporter )
+            aReporter->Report( wxString::Format( _( "%s orientation differs." ), PAD_DESC( a ) ) );
+        else
+            return true;
+    }
 
     std::vector<PCB_LAYER_ID> layers = a->Padstack().UniqueLayers();
     const BOARD* board = a->GetBoard();
@@ -811,15 +901,26 @@ bool footprintVsBoardStackup( const FOOTPRINT& aFp, const BOARD& aBoard, REPORTE
 bool FOOTPRINT::FootprintNeedsUpdate( const FOOTPRINT* aLibFP, int aCompareFlags,
                                       REPORTER* aReporter )
 {
-    wxASSERT( aLibFP );
+    wxCHECK( aLibFP, false );
     bool diff = false;
 
     std::unique_ptr<FOOTPRINT> temp( static_cast<FOOTPRINT*>( aLibFP->Clone() ) );
 
     temp->SetParent( GetBoard() );
 
-    if( !( aCompareFlags & COMPARE_FLAGS::INSTANCE_TO_INSTANCE ) && IsFlipped() != temp->IsFlipped() )
-        temp->Flip( { 0, 0 }, FLIP_DIRECTION::TOP_BOTTOM );
+
+    if( !( aCompareFlags & COMPARE_FLAGS::INSTANCE_TO_INSTANCE ) )
+    {
+        if( IsFlipped() != temp->IsFlipped() )
+            temp->Flip( { 0, 0 }, FLIP_DIRECTION::TOP_BOTTOM );
+
+        // Set rotation before trying to compare footprints, especially when rotation
+        // is not multiple of 90 deg (some shapes like rectangles can be converted to polygons).
+        // Moreover, NormalizeForCompare needs correct orientation to normalize some shapes
+        // like rectangles
+        if( GetOrientation() != temp->GetOrientation() )
+            temp->SetOrientation( GetOrientation() );
+    }
 
     for( BOARD_ITEM* item : temp->GraphicalItems() )
         item->NormalizeForCompare();
@@ -955,7 +1056,7 @@ bool FOOTPRINT::FootprintNeedsUpdate( const FOOTPRINT* aLibFP, int aCompareFlags
     dummy.SetParent( nullptr );
 
     if( BOARD* board = GetBoard() )
-        board->UncacheItemSubtreeById( &dummy );
+        board->UncacheItemSubtreeById( dummy );
 
     for( BOARD_ITEM* item : dummy.GraphicalItems() )
         item->NormalizeForCompare();

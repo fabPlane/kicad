@@ -207,8 +207,11 @@ const std::string FILEEXT::XaoFileExtension( "xao" );
 const std::string FILEEXT::PlyFileExtension( "ply" );
 const std::string FILEEXT::StlFileExtension( "stl" );
 const std::string FILEEXT::U3DFileExtension( "u3d" );
+const std::string FILEEXT::IdfV3BoardFileExtension( "emn" );
+const std::string FILEEXT::IdfV3LibraryFileExtension( "emp" );
 
 const std::string FILEEXT::GencadFileExtension( "cad" );
+const std::string FILEEXT::HyperlynxFileExtension( "hyp" );
 
 const wxString FILEEXT::GerberFileExtensionsRegex( "(gbr|gko|pho|(g[tb][alops])|(gm?\\d\\d*)|(gp[tb]))" );
 
@@ -358,6 +361,18 @@ wxString FILEEXT::EasyEdaProFileWildcard()
 wxString FILEEXT::DipTraceFilesWildcard()
 {
     return _( "DipTrace files" ) + AddFileExtListToFilter( { "dch", "dip" } );
+}
+
+
+wxString FILEEXT::EasyPcFilesWildcard()
+{
+    return _( "Easy-PC / DesignSpark PCB files" ) + AddFileExtListToFilter( { "prj", "sch", "pcb" } );
+}
+
+
+wxString FILEEXT::Target3001FilesWildcard()
+{
+    return _( "TARGET 3001! project files" ) + AddFileExtListToFilter( { "T3001" } );
 }
 
 
@@ -526,6 +541,12 @@ wxString FILEEXT::SpiceNetlistFileWildcard()
 }
 
 
+wxString FILEEXT::SpiceSubcircuitFileWildcard()
+{
+    return _( "SPICE subcircuit model file" ) + AddFileExtListToFilter( { "sub", "mod" } );
+}
+
+
 wxString FILEEXT::CadstarNetlistFileWildcard()
 {
     return _( "CadStar netlist file" ) + AddFileExtListToFilter( { "frp" } );
@@ -547,6 +568,12 @@ wxString FILEEXT::ZipFileWildcard()
 wxString FILEEXT::GencadFileWildcard()
 {
     return _( "GenCAD 1.4 board files" ) + AddFileExtListToFilter( { GencadFileExtension } );
+}
+
+
+wxString FILEEXT::HyperlynxFileWildcard()
+{
+    return _( "Hyperlynx files" ) + AddFileExtListToFilter( { HyperlynxFileExtension } );
 }
 
 

@@ -159,9 +159,9 @@ protected:
     void attachManager( TOOL_MANAGER* aManager );
 
     /**
-     * Returns the instance of #VIEW object used in the application. It allows tools to draw.
+     * Return the instance of #KIGFX::VIEW object used in the application. It allows tools to draw.
      *
-     * @return The instance of VIEW.
+     * @return The instance of #KIGFX::VIEW.
      */
     KIGFX::VIEW* getView() const;
 
@@ -182,7 +182,7 @@ protected:
     T* getEditFrame() const
     {
 #if !defined( QA_TEST )   // Dynamic casts give the linker a seizure in the test framework
-        wxASSERT( dynamic_cast<T*>( getToolHolderInternal() ) );
+        wxCHECK( dynamic_cast<T*>( getToolHolderInternal() ), nullptr );
 #endif
 
         return static_cast<T*>( getToolHolderInternal() );
@@ -198,7 +198,9 @@ protected:
 
 #if !defined( QA_TEST )   // Dynamic casts give the linker a seizure in the test framework
         if( m )
-            wxASSERT( dynamic_cast<T*>( m ) );
+        {
+            wxCHECK( dynamic_cast<T*>( m ), nullptr );
+        }
 #endif
 
         return static_cast<T*>( m );

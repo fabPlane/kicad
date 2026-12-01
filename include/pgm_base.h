@@ -40,6 +40,7 @@
 #include <wx/filename.h>
 
 class wxApp;
+class wxEvent;
 class wxMenu;
 class wxWindow;
 class wxSplashScreen;
@@ -294,6 +295,7 @@ public:
      *
      * @param aHeadless If true, run in headless mode (e.g. for unit tests)
      * Useful in application that do not use python, to disable python dependency at run time
+     * @param aIsUnitTest indicates whether or not the running application is a unit test.
      * @return true if success, false if failure and program is to terminate.
      */
     bool InitPgm( bool aHeadless = false, bool aIsUnitTest = false );
@@ -314,6 +316,15 @@ public:
     // too late for the objects they contain.
     void Destroy();
 
+    /// Records the code the application's run loop returned, which a fast exit still reports
+    void SetRunResult( int aResult ) { m_runResult = aResult; }
+
+    /**
+     * Ends the process at once when a worker abandoned inside a native driver makes the rest of the teardown
+     * unsafe, and returns otherwise.  The application calls it last in OnExit(), after OnPgmExit().
+     */
+    void ExitIfTeardownUnsafe();
+
     /**
      * Save the program (process) settings subset which are stored .kicad_common.
      */
@@ -325,6 +336,7 @@ public:
      * The purpose is to have a central place to log a wxWidgets error message and/or sentry report.
      *
      * @param aPtr Pass the std::current_exception() from within the catch block.
+     * @param aUnhandled
      */
     void HandleException( std::exception_ptr aPtr, bool aUnhandled = false );
 
@@ -361,6 +373,19 @@ public:
     void PreloadDesignBlockLibraries( KIWAY* aKiway );
 
     /**
+     * Asks the design block preload to stop, without waiting for it. A transition calls this before it aborts the
+     * library loads, so a preload still queued behind those loads is not waited on while they run.
+     * WaitForDesignBlockPreload() must follow before the project goes away.
+     */
+    void CancelDesignBlockPreload();
+
+    /**
+     * Waits for the design block preload to end, so it no longer reaches the project, and clears the cancel.
+     * Called on the main thread after the library loads were aborted and before the active project changes.
+     */
+    void WaitForDesignBlockPreload();
+
+    /**
      * Register a status bar to receive library load warning messages.
      * Multiple status bars can be registered (one per open frame).
      */
@@ -381,6 +406,18 @@ public:
      * Clear library load messages from all registered status bars.
      */
     void ClearLibraryLoadMessages();
+
+    /**
+     * Handle events that must be seen once per application, before any window processes them.
+     * Each application's wxApp::FilterEvent() forwards here.
+     */
+    int FilterAppEvent( wxEvent& aEvent );
+
+    /**
+     * Return true while the operating system is closing the application because the user
+     * session is ending, so close handlers can tell it apart from a close the user asked for.
+     */
+    bool IsSessionEnding() const { return m_sessionEnding; }
 
     /**
      * wxWidgets on MSW tends to crash if you spool up more than one print job at a time.
@@ -427,6 +464,7 @@ protected:
     wxString        m_pdf_browser;            ///< Filename of the app selected for browsing PDFs.
 
     wxString        m_text_editor;
+    bool            m_sessionEnding;          ///< Set while wx handles a session-end event.
 
     KICAD_SINGLETON m_singleton;
 
@@ -446,6 +484,8 @@ protected:
     int m_argcUtf8;
 
     wxSplashScreen* m_splash;
+
+    int m_runResult = 0;
 
     std::shared_ptr<BACKGROUND_JOB> m_libraryPreloadBackgroundJob;
     std::future<void>               m_libraryPreloadReturn;

@@ -32,6 +32,8 @@
 #include <wx/timer.h>
 #include <wx/dcclient.h>
 
+#include <algorithm>
+
 #ifdef __WXMSW__
 #include <dpi_scaling_common.h>
 #endif
@@ -50,13 +52,41 @@ BEGIN_EVENT_TABLE( WX_INFOBAR, wxInfoBarGeneric )
 END_EVENT_TABLE()
 
 
+static const wxString OVERLAY_HOST_NAME = wxS( "InfobarOverlayHost" );
+
+
+// Overlay infobars on the same window share one host where the platform needs one
+static wxWindow* overlayParent( wxWindow* aParent, bool aOverlay )
+{
+    if( !aOverlay )
+        return aParent;
+
+    for( wxWindow* child : aParent->GetChildren() )
+    {
+        if( child->GetName() == OVERLAY_HOST_NAME )
+            return child;
+    }
+
+    if( wxWindow* host = KIPLATFORM::UI::CreateCanvasOverlay( aParent ) )
+    {
+        host->SetName( OVERLAY_HOST_NAME );
+        return host;
+    }
+
+    return aParent;
+}
+
+
 WX_INFOBAR::WX_INFOBAR( wxWindow* aParent, wxWindowID aWinid, bool aOverlay )
-        : wxInfoBarGeneric( aParent, aWinid ),
+        : wxInfoBarGeneric( overlayParent( aParent, aOverlay ), aWinid ),
           m_showTime( 0 ),
           m_updateLock( false ),
           m_overlay( aOverlay ),
+          m_anchor( aParent ),
           m_showTimer( nullptr ),
-          m_type( MESSAGE_TYPE::GENERIC )
+          m_type( MESSAGE_TYPE::GENERIC ),
+          m_buttonArea( nullptr ),
+          m_messageText( nullptr )
 {
     m_showTimer = new wxTimer( this, ID_CLOSE_INFOBAR );
 
@@ -95,20 +125,40 @@ WX_INFOBAR::WX_INFOBAR( wxWindow* aParent, wxWindowID aWinid, bool aOverlay )
 
     sizer->SetItemMinSize( (size_t) 0, iconSize.x, sy );
 
-    // Forcefully remove all existing buttons added by the wx constructors.
-    // The default close button doesn't work with the AUI manager update scheme, so this
-    // ensures any close button displayed is ours.
-    RemoveAllButtons();
+    // The default close button doesn't work with the AUI manager update scheme, so take it out
+    // of the layout to ensure any close button displayed is ours.  It must not be destroyed
+    // because wxInfoBarGeneric keeps a private pointer to it and recolors it on every system
+    // color change.
+    wxSizerItem* lastItem = sizer->GetItem( sizer->GetItemCount() - 1 );
+
+    if( wxWindow* defaultCloseButton = lastItem ? lastItem->GetWindow() : nullptr )
+    {
+        sizer->Detach( defaultCloseButton );
+        defaultCloseButton->Hide();
+    }
+
+    // One gap before the area separates the message from its links, however many links follow
+    m_buttonArea = new wxBoxSizer( wxHORIZONTAL );
+    sizer->Add( m_buttonArea, wxSizerFlags().Expand().Border( wxLEFT ) );
+
+    for( wxWindow* child : GetChildren() )
+    {
+        if( wxStaticText* text = dynamic_cast<wxStaticText*>( child ) )
+        {
+            m_messageText = text;
+            break;
+        }
+    }
 
     Layout();
 
-    m_parent->Bind( wxEVT_SIZE, &WX_INFOBAR::onSize, this );
+    m_anchor->Bind( wxEVT_SIZE, &WX_INFOBAR::onSize, this );
 }
 
 
 WX_INFOBAR::~WX_INFOBAR()
 {
-    m_parent->Unbind( wxEVT_SIZE, &WX_INFOBAR::onSize, this );
+    m_anchor->Unbind( wxEVT_SIZE, &WX_INFOBAR::onSize, this );
 
     delete m_showTimer;
 }
@@ -166,6 +216,8 @@ void WX_INFOBAR::ShowMessage( const wxString& aMessage, int aFlags )
 
     wxInfoBarGeneric::ShowMessage( m_message, aFlags );
 
+    KIPLATFORM::UI::KeepAboveExternalRendering( this );
+
     // Force infoBar to full-width.  Yes, this should happen automatically, and it does -- sometimes.
     FixSize();
     stackOverlays();
@@ -220,11 +272,17 @@ void WX_INFOBAR::onThemeChange( wxSysColourChangedEvent& aEvent )
     SetBackgroundColour( bg );
     SetForegroundColour( fg );
 
+    // The close button bitmaps are filled with the old background, so put a new button in its place
     if( wxBitmapButton* btn = GetCloseButton() )
     {
-        wxString tooltip = btn->GetToolTipText();
-        RemoveAllButtons();
-        AddCloseButton( tooltip );
+        wxBitmapButton* fresh = wxBitmapButton::NewCloseButton( this, ID_CLOSE_INFOBAR );
+#ifdef __WXMAC__
+        fresh->SetWindowVariant( wxWINDOW_VARIANT_SMALL );
+#endif
+        fresh->SetToolTip( btn->GetToolTipText() );
+        GetSizer()->Replace( btn, fresh, true );
+        btn->Destroy();
+        Layout();
     }
 }
 
@@ -259,6 +317,31 @@ void WX_INFOBAR::FixSize()
     sizer->Prepend( icon, 0, wxLEFT | wxRIGHT, 5 );
     Layout();
 #endif
+}
+
+
+bool WX_INFOBAR::Layout()
+{
+    bool laidOut = wxInfoBarGeneric::Layout();
+
+    if( !m_messageText || !m_buttonArea || !m_buttonArea->AreAnyItemsShown() )
+        return laidOut;
+
+    int lineCount = m_messageText->GetLabel().Freq( '\n' ) + 1;
+
+    // Centred links would move down as the message grows, so hold them level with its first line
+    if( lineCount > 1 )
+    {
+        wxRect text = m_messageText->GetRect();
+        int    lineCentre = text.y + text.height / ( 2 * lineCount );
+        int    height = std::max( 2 * lineCentre, m_buttonArea->GetMinSize().y );
+        int    top = std::clamp( lineCentre - height / 2, 0, std::max( 0, GetClientSize().y - height ) );
+
+        m_buttonArea->SetDimension( wxPoint( m_buttonArea->GetPosition().x, top ),
+                                    wxSize( m_buttonArea->GetSize().x, height ) );
+    }
+
+    return laidOut;
 }
 
 
@@ -304,7 +387,7 @@ void WX_INFOBAR::doSize()
             textCtrl->SetLabelText( m_message );
     }
 
-    int parentWidth = m_parent->GetClientSize().GetWidth();
+    int parentWidth = m_anchor->GetClientSize().GetWidth();
 
     if( barWidth != parentWidth )
         SetSize( parentWidth, GetSize().GetHeight() );
@@ -341,7 +424,7 @@ void WX_INFOBAR::stackOverlays()
     if( !m_overlay )
         return;
 
-    int width = m_parent->GetClientSize().GetWidth();
+    int width = m_anchor->GetClientSize().GetWidth();
     int y = 0;
 
     for( wxWindow* child : m_parent->GetChildren() )
@@ -361,7 +444,15 @@ void WX_INFOBAR::stackOverlays()
         y += height;
     }
 
-    if( EDA_DRAW_PANEL_GAL* canvas = dynamic_cast<EDA_DRAW_PANEL_GAL*>( m_parent ) )
+    if( m_parent != m_anchor )
+    {
+        if( y > 0 )
+            m_parent->SetSize( wxDefaultCoord, wxDefaultCoord, width, y );
+
+        m_parent->Show( y > 0 );
+    }
+
+    if( EDA_DRAW_PANEL_GAL* canvas = dynamic_cast<EDA_DRAW_PANEL_GAL*>( m_anchor ) )
         canvas->UpdateOverlayExclusions();
 }
 
@@ -372,7 +463,7 @@ void WX_INFOBAR::refreshParent()
         return;
 
     // A GAL canvas skips repaints when no target is dirty, leaving the uncovered strip stale
-    if( EDA_DRAW_PANEL_GAL* canvas = dynamic_cast<EDA_DRAW_PANEL_GAL*>( m_parent ) )
+    if( EDA_DRAW_PANEL_GAL* canvas = dynamic_cast<EDA_DRAW_PANEL_GAL*>( m_anchor ) )
     {
         canvas->ForceRefresh();
 
@@ -381,7 +472,7 @@ void WX_INFOBAR::refreshParent()
     }
     else
     {
-        m_parent->Refresh();
+        m_anchor->Refresh();
     }
 }
 
@@ -398,7 +489,7 @@ void WX_INFOBAR::AddButton( wxButton* aButton )
 {
     wxSizer* sizer = GetSizer();
 
-    wxASSERT( aButton );
+    wxCHECK2( aButton, return );
 
 #ifdef __WXMAC__
     // Based on the code in the original class:
@@ -406,9 +497,8 @@ void WX_INFOBAR::AddButton( wxButton* aButton )
     aButton->SetWindowVariant( wxWINDOW_VARIANT_SMALL );
 #endif // __WXMAC__
 
-    auto element = sizer->Add( aButton, wxSizerFlags( 0 ).Centre().Border( wxRIGHT ) );
-
-    element->SetFlag( wxSTRETCH_MASK );
+    // Shaped without alignment keeps each button at its own aspect at the top of the bar
+    m_buttonArea->Add( aButton, 0, wxSTRETCH_MASK );
 
     if( IsShownOnScreen() )
     {
@@ -425,7 +515,7 @@ void WX_INFOBAR::AddLink(const wxString& aLinkText, const std::function<void(wxH
 
     button->Bind( wxEVT_COMMAND_HYPERLINK, aFn );
 
-    sizer->Add( button, wxSizerFlags().Centre().Border( wxRIGHT ).Shaped() );
+    m_buttonArea->Add( button, wxSizerFlags().Centre().Border( wxRIGHT ).Shaped() );
 
     if( IsShownOnScreen() )
     {
@@ -447,29 +537,7 @@ void WX_INFOBAR::AddCloseButton( const wxString& aTooltip )
 
 void WX_INFOBAR::RemoveAllButtons()
 {
-    wxSizer* sizer = GetSizer();
-
-    if( sizer->GetItemCount() == 0 )
-        return;
-
-    // The last item is already the spacer
-    if( sizer->GetItem( sizer->GetItemCount() - 1 )->IsSpacer() )
-        return;
-
-    for( int i = (int) sizer->GetItemCount() - 1; i >= 0; i-- )
-    {
-        wxSizerItem* sItem = sizer->GetItem( i );
-
-        // The spacer is the end of the custom buttons
-        if( sItem->IsSpacer() )
-            break;
-
-        if( wxWindow* button = sItem->GetWindow() )
-        {
-            sizer->Detach( button );
-            button->Destroy();
-        }
-    }
+    m_buttonArea->Clear( true );
 }
 
 
@@ -481,18 +549,10 @@ bool WX_INFOBAR::HasCloseButton() const
 
 wxBitmapButton* WX_INFOBAR::GetCloseButton() const
 {
-    wxSizer* sizer = GetSizer();
-
-    if( !sizer )
+    if( m_buttonArea->GetItemCount() == 0 )
         return nullptr;
 
-    if( sizer->GetItemCount() == 0 )
-        return nullptr;
-
-    if( sizer->GetItem( sizer->GetItemCount() - 1 )->IsSpacer() )
-        return nullptr;
-
-    wxSizerItem* item = sizer->GetItem( sizer->GetItemCount() - 1 );
+    wxSizerItem* item = m_buttonArea->GetItem( m_buttonArea->GetItemCount() - 1 );
 
     if( item && item->GetWindow() && item->GetWindow()->GetId() == ID_CLOSE_INFOBAR )
         return static_cast<wxBitmapButton*>( item->GetWindow() );
@@ -546,7 +606,7 @@ EDA_INFOBAR_PANEL::EDA_INFOBAR_PANEL( wxWindow* aParent, wxWindowID aId, const w
 
 void EDA_INFOBAR_PANEL::AddInfoBar( WX_INFOBAR* aInfoBar )
 {
-    wxASSERT( aInfoBar );
+    wxCHECK2( aInfoBar, return );
 
     aInfoBar->Reparent( this );
     m_mainSizer->Add( aInfoBar, 1, wxEXPAND, 0 );
@@ -556,7 +616,7 @@ void EDA_INFOBAR_PANEL::AddInfoBar( WX_INFOBAR* aInfoBar )
 
 void EDA_INFOBAR_PANEL::AddOtherItem( wxWindow* aOtherItem )
 {
-    wxASSERT( aOtherItem );
+    wxCHECK2( aOtherItem, return );
 
     aOtherItem->Reparent( this );
     m_mainSizer->Add( aOtherItem, 1, wxEXPAND, 0 );

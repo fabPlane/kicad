@@ -26,7 +26,7 @@
 #include <api/api_utils.h> // traceApi
 #include <trace_helpers.h>
 #include <connection_graph.h>
-#include <kiface_ids.h>
+#include <kiface_services.h>
 #include <kiway.h>
 #include <lib_id.h>
 #include <sch_pin.h>
@@ -55,7 +55,7 @@ NETLIST_EXPORTER_BASE::CONNECTIVITY_SCOPE::~CONNECTIVITY_SCOPE()
 }
 
 bool NETLIST_EXPORTER_BASE::WriteNetlist( const wxString& aOutFileName, unsigned aNetlistOptions,
-                                        REPORTER& aReporter )
+                                          REPORTER& aReporter )
 {
     try
     {
@@ -106,11 +106,11 @@ void NETLIST_EXPORTER_BASE::rebuildConnectivity()
             m_exportItemNets[*sheet->second].emplace( key.item, view->Name() );
         }
 
-        for( const auto& group : facade.GetNetMap() )
+        for( const SCH_CONNECTIVITY::NET_GROUP& group : facade.GetNetMap() )
         {
             EXPORT_NET result{ group.name, false, {} };
 
-            for( const auto& net : group.instances )
+            for( const SCH_CONNECTIVITY::NET_VIEW& net : group.instances )
             {
                 if( !net.IsNet() )
                     continue;
@@ -137,12 +137,14 @@ void NETLIST_EXPORTER_BASE::rebuildConnectivity()
 
     for( const SCH_SHEET_PATH& path : m_exportSheets )
     {
-        auto& itemNets = m_exportItemNets[path];
-        auto collect = [&]( SCH_ITEM* item )
-        {
-            if( SCH_CONNECTION* connection = item->Connection( &path ) )
-                itemNets.emplace( item->m_Uuid, connection->Name() );
-        };
+        std::unordered_map<KIID, wxString>& itemNets = m_exportItemNets[path];
+
+        auto collect =
+                [&]( SCH_ITEM* item )
+                {
+                    if( SCH_CONNECTION* connection = item->Connection( &path ) )
+                        itemNets.emplace( item->m_Uuid, connection->Name() );
+                };
 
         for( SCH_ITEM* item : path.LastScreen()->Items() )
         {
@@ -173,7 +175,7 @@ void NETLIST_EXPORTER_BASE::rebuildConnectivity()
 }
 
 std::optional<wxString> NETLIST_EXPORTER_BASE::itemNetName( const SCH_ITEM& aItem,
-                                                          const SCH_SHEET_PATH& aPath ) const
+                                                            const SCH_SHEET_PATH& aPath ) const
 {
     const auto sheet = m_exportItemNets.find( aPath );
 
@@ -186,18 +188,15 @@ std::optional<wxString> NETLIST_EXPORTER_BASE::itemNetName( const SCH_ITEM& aIte
 
 
 // a "less than" test on two LIB_SYMBOLs (.m_name wxStrings)
-bool LIB_SYMBOL_LESS_THAN::operator()( LIB_SYMBOL* const& libsymbol1,
-                                       LIB_SYMBOL* const& libsymbol2 ) const
+bool LIB_SYMBOL_LESS_THAN::operator()( LIB_SYMBOL* const& libsymbol1, LIB_SYMBOL* const& libsymbol2 ) const
 {
     // Use case specific GetName() wxString compare
     return libsymbol1->GetLibId() < libsymbol2->GetLibId();
 }
 
 
-wxString NETLIST_EXPORTER_BASE::MakeCommandLine( const wxString& aFormatString,
-                                                 const wxString& aNetlistFile,
-                                                 const wxString& aFinalFile,
-                                                 const wxString& aProjectPath )
+wxString NETLIST_EXPORTER_BASE::MakeCommandLine( const wxString& aFormatString, const wxString& aNetlistFile,
+                                                 const wxString& aFinalFile, const wxString& aProjectPath )
 {
     // Expand format symbols in the command line:
     // %B => base filename of selected output file, minus path and extension.
@@ -205,10 +204,10 @@ wxString NETLIST_EXPORTER_BASE::MakeCommandLine( const wxString& aFormatString,
     // %I => full filename of the input file (the intermediate net file).
     // %O => complete filename and path (but without extension) of the user chosen output file.
 
-    wxString   ret  = aFormatString;
-    wxFileName in   = aNetlistFile;
-    wxFileName out  = aFinalFile;
-    wxString str_out  = out.GetFullPath();
+    wxString   ret     = aFormatString;
+    wxFileName in      = aNetlistFile;
+    wxFileName out     = aFinalFile;
+    wxString   str_out = out.GetFullPath();
 
     ret.Replace( "%P", aProjectPath, true );
     ret.Replace( "%B", out.GetName(), true );
@@ -230,8 +229,8 @@ wxString NETLIST_EXPORTER_BASE::MakeCommandLine( const wxString& aFormatString,
 }
 
 
-SCH_SYMBOL* NETLIST_EXPORTER_BASE::findNextSymbol( EDA_ITEM* aItem,
-                                                   const SCH_SHEET_PATH& aSheetPath )
+SCH_SYMBOL* NETLIST_EXPORTER_BASE::findNextSymbol( EDA_ITEM* aItem, const SCH_SHEET_PATH& aSheetPath,
+                                                   const EXPORT_EXCLUSION& aExcluded )
 {
     wxCHECK( aItem, nullptr );
 
@@ -250,6 +249,10 @@ SCH_SYMBOL* NETLIST_EXPORTER_BASE::findNextSymbol( EDA_ITEM* aItem,
     if( ref[0] == wxChar( '#' ) )
         return nullptr;
 
+    // An excluded unit must not claim the reference, or the package's exported units would be dropped with it
+    if( aExcluded && aExcluded( symbol, aSheetPath ) )
+        return nullptr;
+
     SCH_SCREEN* screen = aSheetPath.LastScreen();
 
     wxCHECK( screen, nullptr );
@@ -264,6 +267,10 @@ SCH_SYMBOL* NETLIST_EXPORTER_BASE::findNextSymbol( EDA_ITEM* aItem,
     // If symbol is a "multi parts per package" type
     if( libSymbol->GetUnitCount() > 1 )
     {
+        // A package spanning sheets belongs to the unit on its suffix's sheet, so the footprint path matches the ref
+        if( packageOwnedElsewhere( symbol, aSheetPath, aExcluded ) )
+            return nullptr;
+
         // test if this reference has already been processed, and if so skip
         if( m_referencesAlreadyFound.Lookup( ref ) )
             return nullptr;
@@ -276,8 +283,95 @@ SCH_SYMBOL* NETLIST_EXPORTER_BASE::findNextSymbol( EDA_ITEM* aItem,
 }
 
 
-std::vector<PIN_INFO> NETLIST_EXPORTER_BASE::CreatePinList( SCH_SYMBOL* aSymbol,
-                                                            const SCH_SHEET_PATH& aSheetPath )
+EXPORT_EXCLUSION NETLIST_EXPORTER_BASE::boardExclusion() const
+{
+    return [this]( const SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& aSheet )
+           {
+               return excludedFromBoard( aSymbol, aSheet );
+           };
+}
+
+
+bool NETLIST_EXPORTER_BASE::excludedFromBoard( const SCH_ITEM* aSymbol, const SCH_SHEET_PATH& aSheetPath ) const
+{
+    return aSheetPath.GetExcludedFromBoard( m_exportVariant )
+           || aSymbol->ResolveExcludedFromBoard( &aSheetPath, m_exportVariant );
+}
+
+
+void NETLIST_EXPORTER_BASE::prepareBoardNetNodes( std::vector<std::pair<SCH_PIN*, SCH_SHEET_PATH>>& aNodes ) const
+{
+    using NODE = std::pair<SCH_PIN*, SCH_SHEET_PATH>;
+
+    // Excluded first, so an excluded unit's duplicate cannot displace an included pin
+    std::erase_if( aNodes,
+                   [this]( const NODE& aNode )
+                   {
+                       return excludedFromBoard( aNode.first->GetParentSymbol(), aNode.second );
+                   } );
+
+    std::sort( aNodes.begin(), aNodes.end(),
+               []( const NODE& a, const NODE& b )
+               {
+                   wxString ref_a = a.first->GetParentSymbol()->GetRef( &a.second );
+                   wxString ref_b = b.first->GetParentSymbol()->GetRef( &b.second );
+
+                   if( ref_a == ref_b )
+                       return a.first->GetShownNumber() < b.first->GetShownNumber();
+
+                   return ref_a < ref_b;
+               } );
+
+    aNodes.erase( std::unique( aNodes.begin(), aNodes.end(),
+                               []( const NODE& a, const NODE& b )
+                               {
+                                   return a.first->GetParentSymbol()->GetRef( &a.second )
+                                                  == b.first->GetParentSymbol()->GetRef( &b.second )
+                                          && a.first->GetShownNumber() == b.first->GetShownNumber();
+                               } ),
+                  aNodes.end() );
+}
+
+
+bool NETLIST_EXPORTER_BASE::packageOwnedElsewhere( const SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& aSheetPath,
+                                                   const EXPORT_EXCLUSION& aExcluded ) const
+{
+    const SCHEMATIC* schematic = aSymbol->Schematic();
+
+    if( !schematic )
+        return false;
+
+    const wxString suffix = schematic->GetPackageRefSuffix( aSymbol, aSheetPath );
+
+    if( suffix == schematic->GetRefSuffix( aSheetPath ) )
+        return false;
+
+    const wxString base = aSymbol->GetBaseRef( &aSheetPath );
+
+    for( const SCH_SHEET_PATH& path : m_exportSheets )
+    {
+        if( schematic->GetRefSuffix( path ) != suffix )
+            continue;
+
+        for( SCH_ITEM* item : path.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
+        {
+            const SCH_SYMBOL* other = static_cast<const SCH_SYMBOL*>( item );
+
+            if( other->GetLibId() == aSymbol->GetLibId() && other->GetBaseRef( &path ) == base
+                    && schematic->GetPackageRefSuffix( other, path ) == suffix
+                    && !( aExcluded && aExcluded( other, path ) ) )
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+
+std::vector<PIN_INFO> NETLIST_EXPORTER_BASE::CreatePinList( SCH_SYMBOL* aSymbol, const SCH_SHEET_PATH& aSheetPath,
+                                                            const EXPORT_EXCLUSION& aExcluded )
 {
     std::vector<PIN_INFO> pins;
 
@@ -304,14 +398,14 @@ std::vector<PIN_INFO> NETLIST_EXPORTER_BASE::CreatePinList( SCH_SYMBOL* aSymbol,
     {
         // Collect all pins for this reference designator by searching the entire design for
         // other parts with the same reference designator.
-        findAllUnitsOfSymbol( aSymbol, aSheetPath, pins );
+        findAllUnitsOfSymbol( aSymbol, aSheetPath, pins, aExcluded );
     }
 
     else // GetUnitCount() <= 1 means one part per package
     {
         for( const SCH_PIN* pin : aSymbol->GetPins( &aSheetPath ) )
         {
-            if( const auto netName = itemNetName( *pin, aSheetPath ) )
+            if( const std::optional<wxString> netName = itemNetName( *pin, aSheetPath ) )
                 appendResolvedPins( pins, pin, aSheetPath, *netName );
         }
     }
@@ -320,7 +414,7 @@ std::vector<PIN_INFO> NETLIST_EXPORTER_BASE::CreatePinList( SCH_SYMBOL* aSymbol,
     std::sort( pins.begin(), pins.end(),
                []( const PIN_INFO& lhs, const PIN_INFO& rhs )
                {
-                   return StrNumCmp( lhs.num, rhs.num, true ) < 0;
+                   return StrNumCmp( lhs.num, rhs.num, CMP_T::IGNORE_CASE ) < 0;
                } );
 
     // Remove duplicate Pins in m_SortedSymbolPinList
@@ -337,13 +431,11 @@ std::vector<wxString> NETLIST_EXPORTER_BASE::resolvePadNumbers( const SCH_PIN*  
                                                                 const SCH_SHEET_PATH& aSheetPath ) const
 {
     // Shared resolution kernel for all netlist paths (issue #2282) so they cannot drift.
-    const wxString variantName = m_schematic ? m_schematic->GetCurrentVariant() : wxString();
-
     if( m_kiway )
     {
         if( const SCH_SYMBOL* symbol = dynamic_cast<const SCH_SYMBOL*>( aPin->GetParentSymbol() ) )
         {
-            wxString fpText = symbol->GetFootprintFieldText( &aSheetPath, RESOLVED, variantName );
+            wxString fpText = symbol->GetFootprintFieldText( &aSheetPath, RESOLVED, m_exportVariant );
             LIB_ID   fpId;
 
             if( !fpText.IsEmpty() && fpId.Parse( fpText, true ) < 0 )
@@ -353,7 +445,7 @@ std::vector<wxString> NETLIST_EXPORTER_BASE::resolvePadNumbers( const SCH_PIN*  
                 if( !pads.empty() )
                 {
                     SCH_PIN::PAD_RESOLUTION state = SCH_PIN::PAD_RESOLUTION::MAPPED;
-                    wxString pad = aPin->GetEffectivePadNumber( aSheetPath, variantName, fpId, &pads, &state );
+                    wxString pad = aPin->GetEffectivePadNumber( aSheetPath, m_exportVariant, fpId, &pads, &state );
 
                     if( state == SCH_PIN::PAD_RESOLUTION::UNMAPPED )
                         return {};
@@ -364,7 +456,7 @@ std::vector<wxString> NETLIST_EXPORTER_BASE::resolvePadNumbers( const SCH_PIN*  
         }
     }
 
-    return ExpandStackedPinNotation( aPin->GetEffectivePadNumber( aSheetPath, variantName ) );
+    return ExpandStackedPinNotation( aPin->GetEffectivePadNumber( aSheetPath, m_exportVariant ) );
 }
 
 
@@ -395,9 +487,10 @@ const std::set<wxString>& NETLIST_EXPORTER_BASE::footprintPads( const wxString& 
 
         if( cvpcb )
         {
-            typedef void ( *PAD_NUMBERS_FN_PTR )( const wxString&, PROJECT*, std::set<wxString>& );
+            KIFACE_FOOTPRINT_PAD_NUMBERS_SERVICE::Type fetch =
+                    GetKifaceService<KIFACE_FOOTPRINT_PAD_NUMBERS_SERVICE>( cvpcb );
 
-            if( auto fetch = (PAD_NUMBERS_FN_PTR) cvpcb->IfaceOrAddress( KIFACE_FOOTPRINT_PAD_NUMBERS ) )
+            if( fetch )
                 fetch( aFootprintId, &m_schematic->Project(), pads );
         }
     }
@@ -409,7 +502,7 @@ const std::set<wxString>& NETLIST_EXPORTER_BASE::footprintPads( const wxString& 
 void NETLIST_EXPORTER_BASE::appendResolvedPins( std::vector<PIN_INFO>& aPins, const SCH_PIN* aPin,
                                                 const SCH_SHEET_PATH& aSheetPath, const wxString& aNetName )
 {
-    const wxString baseName = aPin->GetShownName();
+    const wxString& baseName = aPin->GetShownName();
 
     for( const wxString& padNum : resolvePadNumbers( aPin, aSheetPath ) )
     {
@@ -446,8 +539,10 @@ void NETLIST_EXPORTER_BASE::eraseDuplicatePins( std::vector<PIN_INFO>& aPins )
             // the same pad on *different* nets - must survive so it stays visible and is flagged
             // by ERC (issue #2282).  Shared multi-unit pins and jumpers carry the same source pin
             // number, so they still collapse below as before.
-            if( aPins[idxBest].netName != aPins[jj].netName && !aPins[idxBest].srcPin.IsEmpty()
-                && !aPins[jj].srcPin.IsEmpty() && aPins[idxBest].srcPin != aPins[jj].srcPin )
+            if( aPins[idxBest].netName != aPins[jj].netName
+                    && !aPins[idxBest].srcPin.IsEmpty()
+                    && !aPins[jj].srcPin.IsEmpty()
+                    && aPins[idxBest].srcPin != aPins[jj].srcPin )
             {
                 continue;
             }
@@ -472,9 +567,8 @@ void NETLIST_EXPORTER_BASE::eraseDuplicatePins( std::vector<PIN_INFO>& aPins )
 }
 
 
-void NETLIST_EXPORTER_BASE::findAllUnitsOfSymbol( SCH_SYMBOL* aSchSymbol,
-                                                  const SCH_SHEET_PATH& aSheetPath,
-                                                  std::vector<PIN_INFO>& aPins )
+void NETLIST_EXPORTER_BASE::findAllUnitsOfSymbol( SCH_SYMBOL* aSchSymbol, const SCH_SHEET_PATH& aSheetPath,
+                                                  std::vector<PIN_INFO>& aPins, const EXPORT_EXCLUSION& aExcluded )
 {
     const wxString ref = aSchSymbol->GetRef( &aSheetPath );
 
@@ -482,14 +576,17 @@ void NETLIST_EXPORTER_BASE::findAllUnitsOfSymbol( SCH_SYMBOL* aSchSymbol,
     {
         for( SCH_ITEM* item : sheet.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
         {
-            auto* symbol = static_cast<SCH_SYMBOL*>( item );
+            SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( item );
 
             if( symbol->GetRef( &sheet ).CmpNoCase( ref ) != 0 )
                 continue;
 
+            if( aExcluded && aExcluded( symbol, sheet ) )
+                continue;
+
             for( const SCH_PIN* pin : symbol->GetPins( &sheet ) )
             {
-                if( const auto netName = itemNetName( *pin, sheet ) )
+                if( const std::optional<wxString> netName = itemNetName( *pin, sheet ) )
                     appendResolvedPins( aPins, pin, sheet, *netName );
             }
         }

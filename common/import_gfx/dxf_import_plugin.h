@@ -241,7 +241,6 @@ public:
     }
 
     bool Load( const wxString& aFileName ) override;
-    bool LoadFromMemory( const wxMemoryBuffer& aMemBuffer ) override;
     bool Import() override;
 
     double GetImageWidth() const override;
@@ -270,7 +269,7 @@ public:
      *
      * DXFs can lack units by design which requires the importing software to make the decision.
      *
-     * @param aUnits is the default unit of the DXF to assume.
+     * @param aUnit is the default unit of the DXF to assume.
      */
     void SetUnit( DXF_IMPORT_UNITS aUnit )
     {
@@ -282,7 +281,7 @@ public:
      *
      * DXF files have no line width explicit parameter, it will be most of time the line width
      * of imported lines.
-     *f
+     *
      * @param aWidth is the line width in mm.
      */
     void SetDefaultLineWidthMM( double aWidth )
@@ -322,19 +321,13 @@ public:
     bool ImportDxfFile( const wxString& aFile );
 
     /**
-     * Implementation of the method used for communicate with this filter.
-     *
-     * @param aMemBuffer is the memory bufferr.
-     */
-    bool ImportDxfFile( const wxMemoryBuffer& aMemBuffer );
-
-    /**
      * @return the list of messages in one string. Each message ends by '\n'
      */
     const wxString& GetMessages() const override
     {
         return m_messages;
     }
+
     // report message to keep trace of not supported dxf entities:
     void ReportMsg( const wxString& aMessage ) override;
 

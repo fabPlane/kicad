@@ -17,7 +17,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
- 
+
 
 #ifndef FOOTPRINT_LIBRARY_ADAPTER_H
 #define FOOTPRINT_LIBRARY_ADAPTER_H
@@ -98,7 +98,7 @@ public:
     /**
      * Load a #FOOTPRINT having @a aName from the library given by @a aNickname.
      *
-     * @param aNickname is a locator for the "library", it is a "name" in #LIB_TABLE_ROW
+     * @param aNickname is a locator for the \"library\", it is a "name" in #LIBRARY_TABLE_ROW
      * @param aName is the name of the #FOOTPRINT to load.
      * @param aKeepUUID = true to keep initial items UUID, false to set new UUID
      *                   normally true if loaded in the footprint editor, false
@@ -129,6 +129,15 @@ public:
      * @throw   PARSE_ERROR if @a aFootprintId is not parsed OK.
      */
     FOOTPRINT* LoadFootprintWithOptionalNickname( const LIB_ID& aFootprintId, bool aKeepUUID );
+
+    /**
+     * Read @a aName from the files of library @a aNickname as they are now, bypassing every cache, to tell
+     * whether something else, such as a git pull, changed it since it was loaded.
+     *
+     * @return the footprint, or nullptr if the library or the footprint does not exist.
+     * @throw IO_ERROR if the library cannot be read.
+     */
+    std::unique_ptr<FOOTPRINT> FootprintOnDisk( const wxString& aNickname, const wxString& aName );
 
     // TODO(JE) library tables - hoist out?
     /**
@@ -199,14 +208,19 @@ private:
     // even when they run during static teardown.
     static LEAK_AT_EXIT<std::shared_mutex> GlobalLibraryMutex;
 
-    /// Storage for preloaded footprints, indexed by library nickname.
+    /// A project library may shadow a global one of the same nickname, so each scope has its own entry
+    using PRELOAD_KEY = std::pair<wxString, LIBRARY_TABLE_SCOPE>;
+
+    static PRELOAD_KEY preloadKey( const LIBRARY_TABLE_ROW* aRow ) { return { aRow->Nickname(), aRow->Scope() }; }
+
+    /// Storage for preloaded footprints, indexed by the library's nickname and table scope.
     /// These are cloned during library enumeration so GetFootprints() returns instantly.
-    static LEAK_AT_EXIT<std::map<wxString, std::vector<std::unique_ptr<FOOTPRINT>>>> PreloadedFootprints;
+    static LEAK_AT_EXIT<std::map<PRELOAD_KEY, std::vector<std::unique_ptr<FOOTPRINT>>>> PreloadedFootprints;
     static std::shared_mutex PreloadedFootprintsMutex;
 
     /// Filesystem timestamps from when PreloadedFootprints was last populated, guarded by
     /// PreloadedFootprintsMutex.  Static so it shares the lifetime of the cache it describes.
-    static LEAK_AT_EXIT<std::map<wxString, long long>> PreloadedTimestamps;
+    static LEAK_AT_EXIT<std::map<PRELOAD_KEY, long long>> PreloadedTimestamps;
 };
 
 #endif //FOOTPRINT_LIBRARY_ADAPTER_H

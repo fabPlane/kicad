@@ -57,6 +57,8 @@ public:
     static SCH_MARKER* FromProto( const kiapi::schematic::ErcMarker& aMsg,
                                   const SCH_SHEET_LIST& aSheetList );
 
+    static void ToProto( kiapi::schematic::ErcMarker& aMsg, const SCH_MARKER& aMarker );
+
     std::vector<int> ViewGetLayers() const override;
 
     SCH_LAYER_ID GetColorLayer() const;
@@ -90,7 +92,7 @@ public:
      * @param[in] aAuxData is the optional data required for the search or NULL if not used.
      * @return True if the DRC main or auxiliary text matches the search criteria.
      */
-    bool Matches( const EDA_SEARCH_DATA& aSearchData, void* aAuxDat ) const override;
+    bool Matches( const EDA_SEARCH_DATA& aSearchData, void* aAuxData ) const override;
 
     void GetMsgPanelInfo( EDA_DRAW_FRAME* aFrame, std::vector<MSG_PANEL_ITEM>& aList ) override;
 

@@ -112,7 +112,7 @@ public:
      * @param aFileVersion The schematic file version to parser.  Defaults to the schematic
      *                     file being parsed when \a aIsCopyableOnly is false.
      */
-    void ParseSchematic( SCH_SHEET* aSheet, bool aIsCopyablyOnly = false,
+    void ParseSchematic( SCH_SHEET* aSheet, bool aIsCopyableOnly = false,
                          int aFileVersion = SEXPR_SCHEMATIC_FILE_VERSION );
 
     int GetParsedRequiredVersion() const { return m_requiredVersion; }
@@ -137,8 +137,8 @@ public:
 
     struct CHAIN_TERMINAL
     {
-        wxString ref;
-        wxString pin;
+        wxString refDes;
+        wxString pinNum;
     };
     using CHAIN_TERMINALS = std::pair<CHAIN_TERMINAL, CHAIN_TERMINAL>;
 
@@ -233,7 +233,7 @@ private:
     /**
      * Parse stroke definition \a aStroke.
      *
-     * @param aStrokeDef A reference to the #STROKE_PARAMS structure to write to.
+     * @param aStroke A reference to the #STROKE_PARAMS structure to write to.
      */
     void parseStroke( STROKE_PARAMS& aStroke );
 
@@ -290,7 +290,7 @@ private:
     void parseGroupMembers( GROUP_INFO& aGroupInfo );
 
     SCH_SHEET_PIN* parseSchSheetPin( SCH_SHEET* aSheet );
-    SCH_FIELD* parseSchField( SCH_ITEM* aParent );
+    SCH_FIELD*          parseSchField( SCH_ITEM* aParent, std::set<FIELD_T>* aReadMandatoryFields = nullptr );
     SCH_SYMBOL* parseSchematicSymbol();
     SCH_BITMAP* parseImage();
     SCH_SHEET* parseSheet();

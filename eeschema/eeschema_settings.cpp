@@ -318,6 +318,8 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
     m_params.emplace_back( new PARAM<bool>( "aui.show_properties",
             &m_AuiPanels.show_properties, true ) );
 
+    m_params.emplace_back( new PARAM<bool>( "aui.show_git_commit_pane", &m_AuiPanels.show_git_commit_pane, false ) );
+
     m_params.emplace_back( new PARAM<int>( "aui.properties_panel_width",
             &m_AuiPanels.properties_panel_width, -1 ) );
 
@@ -389,6 +391,9 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
     m_params.emplace_back( new PARAM<bool>( "drawing.auto_start_wires",
             &m_Drawing.auto_start_wires, true ) );
 
+    m_params.emplace_back( new PARAM<bool>( "drawing.auto_place_sheet_pins",
+            &m_Drawing.auto_place_sheet_pins, true ) );
+
     m_params.emplace_back( new PARAM<int>( "drawing.repeat_label_increment",
             &m_Drawing.repeat_label_increment, 1 ) );
 
@@ -401,11 +406,26 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
     m_params.emplace_back( new PARAM_ENUM<POWER_SYMBOLS>( "drawing.new_power_symbols",
             &m_Drawing.new_power_symbols, POWER_SYMBOLS::DEFAULT, POWER_SYMBOLS::DEFAULT, POWER_SYMBOLS::LOCAL ) );
 
+    m_params.emplace_back( new PARAM<bool>( "find_replace.intersheets_ref_show",
+            &m_Drawing.intersheets_ref_show, false ) );
+
+    m_params.emplace_back( new PARAM<bool>( "find_replace.intersheets_ref_own_page",
+            &m_Drawing.intersheets_ref_own_page, true ) );
+
+    m_params.emplace_back( new PARAM<bool>( "find_replace.intersheets_ref_short",
+            &m_Drawing.intersheets_ref_short, false ) );
+
+    m_params.emplace_back( new PARAM<wxString>( "remote_symbols.intersheets_ref_prefix",
+            &m_Drawing.intersheets_ref_prefix, wxS( DEFAULT_IREF_PREFIX ) ) );
+
+    m_params.emplace_back( new PARAM<wxString>( "remote_symbols.intersheets_ref_suffix",
+            &m_Drawing.intersheets_ref_suffix, wxS( DEFAULT_IREF_SUFFIX ) ) );
+
     m_params.emplace_back( new PARAM<int>( "drawing.junction_size_choice",
-            &m_Drawing.junction_size_choice, 3 ) );
+            &m_Drawing.junction_size_choice, 3, 0, 5 ) );
 
     m_params.emplace_back( new PARAM<int>( "drawing.hop_over_size_choice",
-            &m_Drawing.hop_over_size_choice, 0 ) );
+            &m_Drawing.hop_over_size_choice, 0, 0, 5 ) );
 
     m_params.emplace_back( new PARAM<bool>( "find_replace.search_all_fields",
             &m_FindReplaceExtra.search_all_fields, false ) );
@@ -415,6 +435,9 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
 
     m_params.emplace_back( new PARAM<bool>( "find_replace.search_current_sheet_only",
             &m_FindReplaceExtra.search_current_sheet_only, false ) );
+
+    m_params.emplace_back( new PARAM<bool>( "find_replace.search_selected_only",
+            &m_FindReplaceExtra.search_selected_only, false ) );
 
     m_params.emplace_back( new PARAM<bool>( "find_replace.replace_references",
             &m_FindReplaceExtra.replace_references, false ) );
@@ -551,6 +574,9 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
     m_params.emplace_back( new PARAM_MAP<int>( "field_editor.field_widths",
             &m_FieldEditorPanel.field_widths, {} ) );
 
+    m_params.emplace_back( new PARAM_MAP<std::vector<std::string>>( "database_library.column_choices",
+            &m_DatabaseColumnChoices, {} ) );
+
     m_params.emplace_back( new PARAM<int>( "field_editor.selection_mode",
             &m_FieldEditorPanel.selection_mode, 0 ) );
 
@@ -565,20 +591,19 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
 
     addParamsForWindow( &m_Simulator.window, "simulator.window", 500, 400 );
 
-    m_params.emplace_back( new PARAM<int>( "simulator.plot_panel_width",
-            &m_Simulator.view.plot_panel_width, 0 ) );
+    // New keys: the old layout's "plot_panel_width" and "signal_panel_height" don't apply.
+    m_params.emplace_back( new PARAM<int>( "simulator.side_panel_width", &m_Simulator.view.side_panel_width, 0 ) );
 
     m_params.emplace_back( new PARAM<int>( "simulator.plot_panel_height",
             &m_Simulator.view.plot_panel_height, 0 ) );
 
-    m_params.emplace_back( new PARAM<int>( "simulator.signal_panel_height",
-            &m_Simulator.view.signal_panel_height, 0 ) );
+    m_params.emplace_back(
+            new PARAM<int>( "simulator.signals_tuners_height", &m_Simulator.view.signals_tuners_height, 0 ) );
 
     m_params.emplace_back( new PARAM<int>( "simulator.cursors_panel_height",
             &m_Simulator.view.cursors_panel_height, 0 ) );
 
-    m_params.emplace_back( new PARAM<int>( "simulator.measurements_panel_height",
-            &m_Simulator.view.measurements_panel_height, 0 ) );
+    m_params.emplace_back( new PARAM<int>( "simulator.center_panel_width", &m_Simulator.view.center_panel_width, 0 ) );
 
     m_params.emplace_back( new PARAM<bool>( "simulator.white_background",
             &m_Simulator.view.white_background, false ) );
@@ -653,6 +678,9 @@ EESCHEMA_SETTINGS::EESCHEMA_SETTINGS() :
 
     m_params.emplace_back( new PARAM<bool>( "lib_view.show_pin_electrical_type",
             &m_LibViewPanel.show_pin_electrical_type, true ) );
+
+    m_params.emplace_back( new PARAM<bool>( "lib_view.show_pin_numbers",
+            &m_LibViewPanel.show_pin_numbers, true ) );
 
     m_params.emplace_back( new PARAM<wxString>( "system.last_symbol_lib_dir",
             &m_lastSymbolLibDir, "" ) );
@@ -878,6 +906,7 @@ bool EESCHEMA_SETTINGS::MigrateFromLegacy( wxConfigBase* aCfg )
     ret &= fromLegacy<int>(    aCfg, "PlotFormat",        "plot.format" );
     ret &= fromLegacy<bool>(   aCfg, "PlotFrameRef",      "plot.frame_reference" );
 
+    // clang-format off
     ret &= fromLegacy<int>(    aCfg, "SIM_PLOT_FRAMEPos_x",       "simulator.window.pos_x" );
     ret &= fromLegacy<int>(    aCfg, "SIM_PLOT_FRAMEPos_y",       "simulator.window.pos_y" );
     ret &= fromLegacy<int>(    aCfg, "SIM_PLOT_FRAMESize_x",      "simulator.window.size_x" );
@@ -885,11 +914,10 @@ bool EESCHEMA_SETTINGS::MigrateFromLegacy( wxConfigBase* aCfg )
     ret &= fromLegacy<bool>(   aCfg, "SIM_PLOT_FRAMEMaximized",   "simulator.window.maximized" );
     ret &= fromLegacyString(   aCfg, "SIM_PLOT_FRAMEPerspective", "simulator.window.perspective" );
     ret &= fromLegacyString(   aCfg, "SIM_PLOT_FRAMEMostRecentlyUsedPath", "simulator.mru_path" );
-    ret &= fromLegacy<int>(    aCfg, "SimPlotPanelWidth",        "simulator.plot_panel_width" );
     ret &= fromLegacy<int>(    aCfg, "SimPlotPanelHeight",       "simulator.plot_panel_height" );
-    ret &= fromLegacy<int>(    aCfg, "SimSignalPanelHeight",     "simulator.signal_panel_height" );
     ret &= fromLegacy<int>(    aCfg, "SimCursorsPanelHeight",    "simulator.cursors_panel_height" );
     ret &= fromLegacy<bool>(   aCfg, "SimPlotWhiteBg",           "simulator.white_background" );
+    // clang-format on
 
     ret &= fromLegacy<int>(  aCfg, "SymbolChooserHSashPosition", "symbol_chooser.sash_pos_h" );
     ret &= fromLegacy<int>(  aCfg, "SymbolChooserVSashPosition", "symbol_chooser.sash_pos_v" );

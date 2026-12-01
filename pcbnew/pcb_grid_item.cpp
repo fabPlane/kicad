@@ -21,13 +21,15 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  */
 
+#include "pcb_grid_item.h"
+
 #include <api/api_enums.h>
 #include <api/api_utils.h>
 #include <api/board/board_types.pb.h>
 #include <bitmaps.h>
 #include <board.h>
 #include <board_design_settings.h>
-#include <pcb_grid_item.h>
+#include <core/mirror.h>
 #include <base_units.h>
 #include <settings/color_settings.h>
 #include <settings/settings_manager.h>
@@ -46,12 +48,12 @@
 #include <google/protobuf/any.pb.h>
 
 PCB_GRID_ITEM::PCB_GRID_ITEM( BOARD_ITEM* aParent ) :
-        BOARD_ITEM( aParent, PCB_GRID_ITEM_T )
+        BOARD_ITEM( aParent, PCB_GRID_ITEM_T ),
+        m_orientation( ANGLE_0 )
 {
     m_type = PCB_GRID_TYPE::CARTESIAN;
     m_extent = VECTOR2I( pcbIUScale.mmToIU( 5 ), pcbIUScale.mmToIU( 5 ) );
     m_spacing = VECTOR2I( pcbIUScale.mmToIU( 1 ), pcbIUScale.mmToIU( 1 ) );
-    m_orientation = ANGLE_0;
     m_phiExtent = EDA_ANGLE( 360, DEGREES_T );
     m_phiSpacing = EDA_ANGLE( 10, DEGREES_T );
 }
@@ -61,7 +63,7 @@ GRID_GEOMETRY PCB_GRID_ITEM::AsGridGeometry() const
 {
     GRID_GEOMETRY g;
     g.origin = VECTOR2D( m_pos );
-    g.orientation = m_orientation.AsRadians();
+    g.orientation = m_orientation.GetAngle().AsRadians();
     g.priority = m_priority;
 
     switch( m_type )
@@ -94,7 +96,7 @@ void PCB_GRID_ITEM::Serialize( google::protobuf::Any& aContainer ) const
     grid.mutable_id()->set_value( m_Uuid.AsStdString() );
 
     kiapi::common::PackVector2( *grid.mutable_position(), m_pos );
-    grid.mutable_orientation()->set_value_degrees( m_orientation.AsDegrees() );
+    grid.mutable_orientation()->set_value_degrees( m_orientation.GetAngle().AsDegrees() );
 
     switch( m_type )
     {
@@ -132,7 +134,9 @@ void PCB_GRID_ITEM::Serialize( google::protobuf::Any& aContainer ) const
                                 : kiapi::common::types::LockedState::LS_UNLOCKED );
 
     kiapi::common::PackCustomProperties( grid.mutable_custom_properties(), *this );
-    aContainer.PackFrom( grid );
+
+    if( !aContainer.PackFrom( grid ) )
+        wxFAIL_MSG( wxT( "Failed to pack PCB_GRID_ITEM" ) );
 }
 
 
@@ -206,24 +210,29 @@ void PCB_GRID_ITEM::Rotate( const VECTOR2I& aRotCentre, const EDA_ANGLE& aAngle 
 {
     RotatePoint( m_pos, aRotCentre, aAngle );
     m_orientation += aAngle;
-    m_orientation.Normalize();
 }
 
 
 void PCB_GRID_ITEM::Flip( const VECTOR2I& aCentre, FLIP_DIRECTION aFlipDirection )
 {
-    if( aFlipDirection == FLIP_DIRECTION::LEFT_RIGHT )
-    {
-        m_pos.x = aCentre.x - ( m_pos.x - aCentre.x );
-        m_orientation = ANGLE_180 - m_orientation;
-    }
-    else
-    {
-        m_pos.y = aCentre.y - ( m_pos.y - aCentre.y );
-        m_orientation = -m_orientation;
-    }
+    const EDA_ANGLE axis = MIRROR_AXIS( aFlipDirection );
 
-    m_orientation.Normalize();
+    // Move the location and adjust rotation for the flip.
+    MIRROR( m_pos, aCentre, aFlipDirection );
+    m_orientation = m_orientation.Reflect( axis );
+}
+
+
+void PCB_GRID_ITEM::Mirror( const VECTOR2I& aCentre, FLIP_DIRECTION aFlipDirection )
+{
+    Mirror( MIRROR_AXIS( aCentre, aFlipDirection ) );
+}
+
+
+void PCB_GRID_ITEM::Mirror( const SEG& aAxis )
+{
+    m_pos = aAxis.ReflectPoint( m_pos );
+    m_orientation = m_orientation.Reflect( -EDA_ANGLE( aAxis.B - aAxis.A ) );
 }
 
 
@@ -237,7 +246,7 @@ bool PCB_GRID_ITEM::HitTest( const VECTOR2I& aPosition, int aAccuracy ) const
 EDA_ANGLE PCB_GRID_ITEM::GetOrientationAt( const VECTOR2I& aPos ) const
 {
     if( m_type != PCB_GRID_TYPE::POLAR )
-        return m_orientation;
+        return m_orientation.GetAngle();
 
     // Polar: local-X is the radial spoke from this grid's centre through aPos.  The
     // grid's own rotation maps spokes onto spokes, so the world radial does not
@@ -245,7 +254,7 @@ EDA_ANGLE PCB_GRID_ITEM::GetOrientationAt( const VECTOR2I& aPos ) const
     VECTOR2I local = aPos - m_pos;
 
     if( local.x == 0 && local.y == 0 )
-        return m_orientation;
+        return m_orientation.GetAngle();
 
     // std::atan2 is math-CCW (y-up); EDA_ANGLE is screen-CCW (y-down) — negate.
     return EDA_ANGLE( -std::atan2( (double) local.y, (double) local.x ), RADIANS_T );
@@ -258,7 +267,7 @@ SHAPE_LINE_CHAIN PCB_GRID_ITEM::buildOutlineWorld() const
 
     auto pushWorld = [&]( VECTOR2I aLocal )
     {
-        RotatePoint( aLocal, m_orientation );
+        RotatePoint( aLocal, m_orientation.GetAngle() );
         outline.Append( m_pos + aLocal );
     };
 

@@ -53,7 +53,7 @@ private:
 
     PCBNEW_PRINTOUT_SETTINGS* settings() const
     {
-        wxASSERT( dynamic_cast<PCBNEW_PRINTOUT_SETTINGS*>( m_settings ) );
+        wxCHECK( dynamic_cast<PCBNEW_PRINTOUT_SETTINGS*>( m_settings ), nullptr );
         return static_cast<PCBNEW_PRINTOUT_SETTINGS*>( m_settings );
     }
 
@@ -67,7 +67,7 @@ private:
     void onColorModeClicked( wxCommandEvent& event );
     void onPopUpLayers( wxCommandEvent& event );
 
-    ///< Update layerset basing on the selected layers.
+    /// Update layerset basing on the selected layers.
     int setLayerSetFromList();
 
     void saveSettings() override;

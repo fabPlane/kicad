@@ -21,11 +21,15 @@
 #ifndef KIPLATFORM_UI_H_
 #define KIPLATFORM_UI_H_
 
+#include <functional>
+
 #include <wx/cursor.h>
 
 class wxChoice;
+class wxDataViewColumn;
 class wxDataViewCtrl;
 class wxDialog;
+class wxKeyEvent;
 class wxNonOwnedWindow;
 class wxTopLevelWindow;
 class wxWindow;
@@ -46,7 +50,8 @@ namespace KIPLATFORM
         /**
          * Pass the current focus to the window. On OSX this will forcefully give the focus to
          * the desired window, while on MSW and GTK it will simply call the wxWidgets SetFocus()
-         * function.
+         * function.  On GTK under Wayland it asks for activation of a shown top-level window
+         * and passes the focus as SetFocusWhenActive() does.
          *
          * @param aWindow is the window to pass focus to
          */
@@ -59,6 +64,39 @@ namespace KIPLATFORM
          * @param aWindow is the window to check
          */
         bool IsWindowActive( wxWindow* aWindow );
+
+        /**
+         * Run a function that may change the focus inside a window's top-level window.
+         *
+         * On Wayland, wxWidgets presents an inactive top-level window when one of its children
+         * is focused.  Presenting a window that is already mapped can make GTK commit a released
+         * buffer, which unmaps the window for good.  So on GTK under Wayland, when the top-level
+         * window is shown but not active, or still has functions waiting, the function runs from
+         * the event loop after its next activation, after the ones already waiting.  It is dropped
+         * if the window is destroyed first.  Otherwise it runs now.
+         *
+         * @param aWindow is the window, or a child of the top-level window, the function focuses
+         * @param aFunction is the function to run
+         */
+        void RunWhenActive( wxWindow* aWindow, std::function<void()> aFunction );
+
+        /**
+         * Give the focus to a window through RunWhenActive().  A later request in the same
+         * top-level window replaces one that is still waiting.
+         *
+         * @param aWindow is the window to pass focus to
+         */
+        void SetFocusWhenActive( wxWindow* aWindow );
+
+        /**
+         * Raise a shown top-level window without presenting it where presenting is unsafe.
+         *
+         * On GTK under Wayland this asks the compositor to activate the shown top-level window
+         * of \a aWindow instead of calling gtk_window_present() (see RunWhenActive()).
+         *
+         * @return true if the request was handled, false if the caller should Raise() the window.
+         */
+        bool ActivateWithoutPresenting( wxWindow* aWindow );
 
         /**
          * Move a window's parent to be the top-level window and force the window to be on top.
@@ -125,9 +163,26 @@ namespace KIPLATFORM
         double GetContentScaleFactor( const wxWindow* aWindow );
 
         /**
+         * Return the refresh rate in Hz of the display showing most of the window, or 0 if unknown.
+         */
+        double GetDisplayRefreshRate( const wxWindow* aWindow );
+
+        /**
          * Return the background and foreground colors for info bars in the current scheme
          */
         void GetInfoBarColours( wxColour& aFGColour, wxColour& aBGColour );
+
+        /**
+         * Create a window for widgets that are shown over a canvas without taking space from it.
+         *
+         * This is only needed where a child of the canvas cannot be drawn above its OpenGL
+         * surface.  The window stays at the top left corner of the canvas and above its surface,
+         * and the caller sets its size and shows it.
+         *
+         * @param aCanvas is the window to cover, which owns the new window
+         * @return the window, or nullptr if the widgets can be children of the canvas
+         */
+        wxWindow* CreateCanvasOverlay( wxWindow* aCanvas );
 
         /**
          * Tries to determine the size of the viewport of a scrollable widget (wxDataViewCtrl, wxGrid)
@@ -147,6 +202,16 @@ namespace KIPLATFORM
          * If the user has disabled icons system-wide, we check that here
          */
         bool AllowIconsInMenus();
+
+        /**
+         * Return whether wxGetKeyState() can query ordinary keys, beyond modifiers and lock keys.
+         * On GTK, this requires an active X11 display.
+         */
+        bool SupportsKeyState();
+
+        wxKeyEvent GetNativePopupDismissalEvent();
+
+        bool PrepareChoicePopup( wxWindow* aControl );
 
         /**
          * Returns the mouse position in screen coordinates.
@@ -189,14 +254,6 @@ namespace KIPLATFORM
         void InfiniteDragReleaseWindow();
 
         /**
-         * Ensure that a window is visible on the screen.  On MacOS, this will make it visible
-         * in all Spaces.  Other platforms are nops.
-         *
-         * @param aWindow window to make visible
-         */
-        void EnsureVisible( wxWindow* aWindow );
-
-        /**
          * Prepare a top-level window for reliable position round-tripping.
          *
          * On GTK/X11, default window gravity lets window-manager decorations affect the
@@ -207,6 +264,18 @@ namespace KIPLATFORM
          * @param aWindow window to prepare
          */
         void StabilizeWindowPosition( wxWindow* aWindow );
+
+        /**
+         * Return the point that wxWindow::Move() needs to put a stabilized window back where it is.
+         *
+         * Static gravity makes GTK place a window by its client origin, while GetPosition() reports
+         * the origin of the decorations.  On GTK the point is pulled down and right as needed to put
+         * the decorations back inside the work area.  Other platforms, and hidden windows, return
+         * GetPosition().
+         *
+         * @param aWindow window previously prepared by StabilizeWindowPosition()
+         */
+        wxPoint GetRestorablePosition( wxWindow* aWindow );
 
         /**
          * Intended to set the floating window level in macOS on a window
@@ -243,6 +312,18 @@ namespace KIPLATFORM
         void AllowNetworkFileSystems( wxDialog* aDialog );
 
         /**
+         * Display server types reported by GetNativeWindowHandles().
+         */
+        enum NATIVE_DISPLAY_TYPE
+        {
+            DISPLAY_UNKNOWN  = 0,
+            DISPLAY_X11      = 1,
+            DISPLAY_WAYLAND  = 2,
+            DISPLAY_WIN32    = 3,
+            DISPLAY_COCOA    = 4,
+        };
+
+        /**
          * Cancel any pending scroll-to-item request on @p aCtrl.
          *
          * GtkTreeView keeps a "scroll_to_path" reference that survives across model
@@ -255,6 +336,15 @@ namespace KIPLATFORM
          * controls do not exhibit this race.
          */
         void CancelPendingScroll( wxDataViewCtrl* aCtrl );
+
+        /**
+         * The width last asked of aColumn, by SetWidth or by the user dragging its border.
+         *
+         * wxGTK reports the width GTK last laid out, which lags a SetWidth until the next
+         * layout, so reading it back right after setting it returns the old width.  The
+         * generic control used on MSW also reports the stretch it gives its last column.
+         */
+        int GetColumnWidth( const wxDataViewColumn* aColumn );
 
         /**
          * Tag a top-level window with the freedesktop application id of its installed
@@ -274,6 +364,42 @@ namespace KIPLATFORM
          * @param aClass is the desktop application id, e.g. org.kicad.kicad
          */
         void SetWMClass( wxWindow* aWindow, const wxString& aClass );
+
+        /**
+         * Get the native handles needed to create a GPU surface for \a aWindow.
+         *
+         * @param aHandle [out] receives the X11 Window, wl_surface*, HWND or NSView*, or nullptr on failure.
+         * @param aDisplay [out] receives the X11 Display* or wl_display*, otherwise nullptr.
+         * @param aDisplayType [out] receives a NATIVE_DISPLAY_TYPE when not nullptr.
+         */
+        void GetNativeWindowHandles( wxWindow* aWindow, void** aHandle, void** aDisplay,
+                                     int* aDisplayType = nullptr );
+
+        /**
+         * Prepare a realized widget for Vulkan or Metal rendering, before its first present.
+         *
+         * On GTK3/X11 this stops GTK's double-buffer blit from overwriting the GPU output. Other
+         * platforms need nothing.
+         */
+        void PrepareForExternalRendering( wxWindow* aWindow );
+
+        /**
+         * Keep a child visible on top of a parent prepared with PrepareForExternalRendering().
+         *
+         * On GTK3/X11 a child is painted into its parent's window, where the next present overwrites it.
+         * This makes the realized child's window native so the present is clipped around it.
+         */
+        void KeepAboveExternalRendering( wxWindow* aChild );
+
+        /**
+         * Make wx rebind \a aWindow to its native window every time the toolkit recreates it.
+         *
+         * Before wxWidgets 3.3.3, wxGTK only does this for a window created inside an unrealized
+         * parent.  A window created inside a realized one, such as a wxNotebook page added after
+         * the dialog is shown, loses its native window when it is reparented, and an EGL canvas
+         * keeps presenting to the destroyed one.  Wayland and other platforms need nothing.
+         */
+        void RebindOnRealize( wxWindow* aWindow );
     }
 }
 

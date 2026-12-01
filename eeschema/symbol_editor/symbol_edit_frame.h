@@ -43,12 +43,27 @@ class EDITOR_TABS_PANEL;
 class EDITOR_TABS_MODEL;
 class EDA_LIST_DIALOG;
 class UNDO_REDO_CONTAINER;
+class API_HANDLER_COMMON;
+class API_HANDLER_LIBRARIES;
+class API_HANDLER_SYMBOL;
 
 
 #define UNITS_ALL _HKI( "ALL" )
 #define DEMORGAN_ALL _HKI( "ALL" )
 #define DEMORGAN_STD _HKI( "Standard" )
 #define DEMORGAN_ALT _HKI( "Alternate" )
+
+
+/**
+ * Types of KiCad symbol library save actions.
+ */
+enum class SAVE_LIBRARY_AS
+{
+    ORIGINAL,              ///< Save to the original symbol library format.
+    NEW,                   ///< Save to a new library in the original symbol library format.
+    PACKED,                ///< Save an unpacked symbol library to the packed format.
+    UNPACKED               ///< Save a packed symbol library to the unpacked format.
+};
 
 
 /**
@@ -194,7 +209,7 @@ public:
     /**
      * Save the currently selected library to a new file.
      */
-    void SaveLibraryAs();
+    void SaveLibraryAs( SAVE_LIBRARY_AS aSaveType = SAVE_LIBRARY_AS::NEW );
 
     /**
      * Save all modified symbols and libraries.
@@ -202,9 +217,16 @@ public:
     void SaveAll();
 
     /**
-     * Revert unsaved changes in a symbol, restoring to the last saved state.
+     * Save the given library (including buffered changes) without user interaction.
+     * Used by the API handler; returns false if the library is read-only or the save fails.
      */
-    void Revert( bool aConfirm = true );
+    bool SaveLibraryHeadless( const wxString& aLibrary );
+
+    /**
+     * Revert unsaved changes in a symbol, restoring to the last saved state.
+     * Can modify aTarget if the unsaved changes include a change in symbol name.
+     */
+    void Revert( LIB_ID& aTarget, bool aConfirm = true );
     void RevertAll();
 
     void DeleteSymbolFromLibrary();
@@ -463,11 +485,8 @@ public:
 
     bool IsSymbolAlias() const;
 
-    ///< Return true if \a aLibId is an alias for the editor screen symbol.
+    /// Return true if \a aLibId is an alias for the editor screen symbol.
     bool IsCurrentSymbol( const LIB_ID& aLibId ) const;
-
-    ///< Restore the empty editor screen, without any symbol or library selected.
-    void emptyScreen();
 
     void ClearToolbarControl( int aId ) override;
 
@@ -477,7 +496,16 @@ protected:
 
     void doReCreateMenuBar() override;
 
+    PLUGIN_ACTION_SCOPE PluginActionScope() const override
+    {
+        return PLUGIN_ACTION_SCOPE::SYMBOL;
+    }
+
     void updateSelectionFilterVisbility() override;
+
+    bool hasUnsavedLibraryEdits( const wxString& aLibNickname ) const override;
+
+    void onPluginAvailabilityChanged( wxCommandEvent& aEvt );
 
 private:
     // Set up the tool framework
@@ -494,10 +522,10 @@ private:
      * changes made to the library are saved.
      *
      * @param aLibrary is the library name.
-     * @param aNewFile Ask for a new file name to save the library.
+     * @param aSaveType is the type library save to perform. @see LIBRARY_SAVE_AS
      * @return True if the library was successfully saved.
      */
-    bool saveLibrary( const wxString& aLibrary, bool aNewFile );
+    bool saveLibrary( const wxString& aLibrary,  SAVE_LIBRARY_AS aSaveType = SAVE_LIBRARY_AS::ORIGINAL );
 
     /**
      * Load a symbol from a library, optionally setting the selected unit and body style.
@@ -522,19 +550,30 @@ private:
      */
     bool LoadOneLibrarySymbol( LIB_SYMBOL* aLibEntry, const wxString& aLibrary, int aUnit, int aBodyStyle );
 
-    ///< Create a backup copy of a file with requested extension.
-    bool backupFile( const wxFileName& aOriginalFile, const wxString& aBackupExt );
+    /**
+     * Create a backup copy of a symbol library.
+     *
+     * For packed symbol libraries, a copy is made of the original file name with extension is set to .bak.
+     * For unpacked symbol libraries, a zip archive is created containing all of the symbol library files
+     * (.kicad_sym) is created using the last file path name + "_backup.zip".
+     *
+     * @param aOriginalFile contains the library path and/or file name.
+     * @param[out] aErrorMsg will contain an error message if the backup fails.
+     * @retval true if the backup succeeded.
+     * @retval false if the backup failed.
+     */
+    bool backupLibrary( const wxFileName& aOriginalFile, wxString& aErrorMsg );
 
-    ///< Return currently edited symbol.
+    /// Return currently edited symbol.
     LIB_SYMBOL* getTargetSymbol() const;
 
-    ///< Return either the library selected in the symbol tree, if context menu is active or
-    ///< the library that is currently modified.
+    /// Return either the library selected in the symbol tree, if context menu is active or
+    /// the library that is currently modified.
     wxString getTargetLib() const;
 
     void centerItemIdleHandler( wxIdleEvent& aEvent );
 
-    /*
+    /**
      * Return true when the operation has succeeded (all requested libraries have been saved
      * or none was selected and confirmed by OK).
      *
@@ -542,10 +581,10 @@ private:
      */
     bool saveAllLibraries( bool aRequireConfirmation );
 
-    ///< Save the current symbol.
+    /// Save the current symbol.
     bool saveCurrentSymbol();
 
-    ///< Rename LIB_SYMBOL aliases to avoid conflicts before adding a symbol to a library.
+    /// Rename LIB_SYMBOL aliases to avoid conflicts before adding a symbol to a library.
     void ensureUniqueName( LIB_SYMBOL* aSymbol, const wxString& aLibrary );
 
     /**
@@ -604,6 +643,15 @@ private:
                                                               int aBodyStyle );
 
     /**
+     * Open a new tab over a transient working symbol and screen and make it active.
+     *
+     * For a brand-new symbol with no library identity yet: the tab reads as unnamed and is never
+     * de-duplicated against another tab; RenameSymbolTab() promotes it once a save names it.  The
+     * context takes ownership of both objects.
+     */
+    SYMBOL_EDITOR_TAB_CONTEXT* CreateUnsavedSymbolTab( LIB_SYMBOL* aSymbol, SCH_SCREEN* aScreen );
+
+    /**
      * Resolve the tab context for a panel tab index, or nullptr. The panel owns tab order, so the
      * index maps through the panel's key, not into m_tabContexts directly.
      */
@@ -639,16 +687,18 @@ private:
     bool hasDirtyInactiveInstanceTabs() const;
 
     /**
-     * Close every tab without prompting and return the frame to the empty state. Used by the paths
-     * that leave the tab model. The caller handles any unsaved-change prompting.
-     */
-    void closeAllSymbolTabsSilently();
-
-    /**
      * Close the open tab for aLibId, if any, without prompting and leaving the other tabs open. The
      * panel selects a successor when the closed tab was active.
      */
     void closeSymbolTab( const LIB_ID& aLibId );
+
+    /**
+     * Close the library tabs of aLibrary, or of every library when it is empty, limited to aSymbol
+     * when given. Schematic instance tabs stay open.
+     *
+     * @return the closed active tab's symbol, or an empty LIB_ID.
+     */
+    LIB_ID closeLibraryTabs( const wxString& aLibrary, const wxString& aSymbol );
 
     /**
      * Capture the current view zoom/center for the active tab's snapshot.
@@ -684,7 +734,7 @@ private:
 
 public:
 private:
-    ///< Helper screen used when no symbol is loaded
+    /// Helper screen used when no symbol is loaded
     SCH_SCREEN*         m_dummyScreen;
 
     LIB_SYMBOL*         m_symbol;                // a symbol I own, it is not in any library, but a copy could be.
@@ -707,32 +757,32 @@ private:
     // AddTab() activates synchronously.
     bool m_loadingSymbolTab = false;
 
-    // While true, promptAndCloseSymbolTab() skips the unsaved-changes dialog.
+    /// While true, promptAndCloseSymbolTab() skips the unsaved-changes dialog.
     bool m_silentSymbolTabClose = false;
 
     LIB_ID                      m_centerItemOnIdle;
 
-    // The unit number to edit and show
+    /// The unit number to edit and show
     int         m_unit;
 
-    // Show the normal shape (m_bodyStyle <= 1) or the DeMorgan converted shape (m_bodyStyle > 1)
+    /// Show the normal shape (m_bodyStyle <= 1) or the DeMorgan converted shape (m_bodyStyle > 1)
     int         m_bodyStyle;
 
-    // When editing a symbol: only apply new graphic items to the current unit.
+    /// When editing a symbol: only apply new graphic items to the current unit.
     bool        m_drawSpecificUnit;
 
-    // When editing a symbol: only apply new graphic items to the current body style.
+    /// When editing a symbol: only apply new graphic items to the current body style.
     bool        m_drawSpecificBodyStyle;
 
-    ///< Flag if the symbol being edited was loaded directly from a schematic.
+    /// Flag if the symbol being edited was loaded directly from a schematic.
     bool        m_isSymbolFromSchematic;
 
-    ///< True while a schematic-edit auto-hide of the library tree still needs restoring on save.
+    /// True while a schematic-edit auto-hide of the library tree still needs restoring on save.
     bool        m_libTreeAutoHiddenForSchematicEdit;
 
     KIID        m_schematicSymbolUUID;
 
-     ///< RefDes of the symbol (only valid if symbol was loaded from schematic)
+    /// RefDes of the symbol (only valid if symbol was loaded from schematic)
     wxString    m_reference;
 
     // True to force DeMorgan/normal tools selection enabled.
@@ -745,6 +795,10 @@ private:
     // accumulated while the app was busy).  Without this guard, opening the symbol library
     // table dialog from within an active SyncLibraries call corrupts the library tree.
     bool        m_syncLibrariesInProgress;
+
+    std::unique_ptr<API_HANDLER_SYMBOL>    m_apiHandler;
+    std::unique_ptr<API_HANDLER_COMMON>    m_apiHandlerCommon;
+    std::unique_ptr<API_HANDLER_LIBRARIES> m_apiLibrariesHandler;
 };
 
 #endif  // SYMBOL_EDIT_FRAME_H

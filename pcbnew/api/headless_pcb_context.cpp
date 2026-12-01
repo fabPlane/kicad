@@ -22,6 +22,8 @@
 #include <api/api_undo_pcb.h>
 #include <board.h>
 #include <board_loader.h>
+#include <board_tables/generated_table_refresh.h>
+#include <common.h>
 #include <component_classes/component_class_manager.h>
 #include <connectivity/connectivity_data.h>
 #include <drc/drc_engine.h>
@@ -103,6 +105,16 @@ wxString HEADLESS_PCB_CONTEXT::GetCurrentFileName() const
 }
 
 
+void HEADLESS_PCB_CONTEXT::SetContentModified( bool aModified )
+{
+    m_contentModified = aModified;
+
+    // The editor does this from OnModify
+    if( aModified && m_board )
+        RefreshGeneratedTables( *m_board );
+}
+
+
 bool HEADLESS_PCB_CONTEXT::SaveBoard()
 {
     if( !m_board )
@@ -127,6 +139,37 @@ bool HEADLESS_PCB_CONTEXT::SaveBoard()
     }
 
     return success;
+}
+
+
+bool HEADLESS_PCB_CONTEXT::SaveBoardAs( const wxString& aFileName )
+{
+    if( !m_board || aFileName.IsEmpty() )
+        return false;
+
+    wxFileName boardPath( EnsureFileExtension( aFileName, FILEEXT::KiCadPcbFileExtension ) );
+    boardPath.MakeAbsolute();
+
+    if( boardPath.GetName().IsEmpty() )
+        return false;
+
+    if( ( !boardPath.DirExists() && !boardPath.Mkdir() ) || !boardPath.IsDirWritable() )
+        return false;
+
+    wxString outPath = boardPath.GetFullPath();
+
+    if( !BOARD_LOADER::SaveBoard( outPath, *m_board ) )
+        return false;
+
+    m_board->SetFileName( outPath );
+    m_contentModified = false;
+
+    wxFileName pro( boardPath );
+    pro.SetExt( FILEEXT::ProjectFileExtension );
+
+    Pgm().GetSettingsManager().SaveProjectAs( pro.GetFullPath(), m_board->GetProject() );
+
+    return true;
 }
 
 

@@ -102,7 +102,7 @@ void testEnums( bool aPartiallyMapped = false, std::optional<KiCadEnum> aNullMap
                 // The mapping functions report an unmapped value through wxCHECK, which a wx
                 // built with wxDEBUG_LEVEL=0 compiles out; there the "unknown" zero comes back
                 // instead of the exception, and it means the same thing
-                if( result == static_cast<ProtoEnum>( 0 ) )
+                if( result == static_cast<ProtoEnum>( 0 ) && !( aNullMapping && *aNullMapping == value ) )
                     mapped = false;
 
                 if( !mapped )

@@ -18,6 +18,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <atomic>
+
 #include <netclass.h>
 #include <api/api_enums.h>
 #include <connectivity/conn_text.h>
@@ -58,11 +60,12 @@
 #include <validators.h>
 #include <properties/property.h>
 #include <properties/property_mgr.h>
+#include <properties/property_validators.h>
 
 
 wxString SCH_SYMBOL::GetRefProp() const
 {
-    return GetRef( &Schematic()->CurrentSheet() );
+    return GetBaseRef( &Schematic()->CurrentSheet() );
 }
 
 
@@ -311,7 +314,7 @@ public:
                             const wxString& variantName ) const override
     {
         if( const ASSOCIATED_FOOTPRINT* active = activeAssociatedFootprint( symbol, sheetPath, variantName ) )
-            return wxAny( active->m_FootprintLibId.Format().wx_str() );
+            return wxAny( active->m_FootprintLibId.Format() );
 
         return wxAny( wxEmptyString );
     }
@@ -432,9 +435,9 @@ public:
     {
         std::vector<wxString> names;
 
-        if( const LIB_SYMBOL* lib = aSymbol->GetLibSymbolRef().get() )
+        if( const std::unique_ptr<LIB_SYMBOL>& libSymbol = aSymbol->GetLibSymbolRef() )
         {
-            for( const PIN_MAP& map : lib->GetEffectivePinMaps().GetAll() )
+            for( const PIN_MAP& map : libSymbol->GetEffectivePinMaps().GetAll() )
                 names.push_back( map.GetName() );
         }
 
@@ -651,7 +654,7 @@ SCH_SYMBOL::SCH_SYMBOL( const SCH_SYMBOL& aSymbol ) :
     m_unit = aSymbol.m_unit;
     m_bodyStyle = aSymbol.m_bodyStyle;
     m_lib_id = aSymbol.m_lib_id;
-    m_isInNetlist = aSymbol.m_isInNetlist;
+    m_doNetlist = aSymbol.m_doNetlist;
     m_DNP = aSymbol.m_DNP;
 
     const_cast<KIID&>( m_Uuid ) = aSymbol.m_Uuid;
@@ -660,21 +663,26 @@ SCH_SYMBOL::SCH_SYMBOL( const SCH_SYMBOL& aSymbol ) :
     m_prefix = aSymbol.m_prefix;
     m_instances = aSymbol.m_instances;
     m_instancePathIndex = aSymbol.m_instancePathIndex;
-    m_fields = aSymbol.m_fields;
     m_passthroughMode = aSymbol.m_passthroughMode;
     m_signalName = aSymbol.m_signalName;
 
-    // Re-parent the fields, which before this had aSymbol as parent
-    for( SCH_FIELD& field : m_fields )
-        field.SetParent( this );
-
-    m_pins.clear();
-
-    // Copy (and re-parent) the pins
-    for( const std::unique_ptr<SCH_PIN>& pin : aSymbol.m_pins )
     {
-        m_pins.emplace_back( std::make_unique<SCH_PIN>( *pin ) );
-        m_pins.back()->SetParent( this );
+        m_fields = aSymbol.m_fields;    // std::vector's operator=()
+
+        // Re-parent the fields, which before this had aSymbol as parent
+        for( SCH_FIELD& field : m_fields )
+            field.SetParent( this );
+    }
+
+    {
+        m_pins.clear();
+
+        // Copy (and re-parent) the pins
+        for( const std::unique_ptr<SCH_PIN>& pin : aSymbol.m_pins )
+        {
+            m_pins.emplace_back( std::make_unique<SCH_PIN>( *pin ) );
+            m_pins.back()->SetParent( this );
+        }
     }
 
     if( aSymbol.m_part )
@@ -712,15 +720,30 @@ std::vector<PROPERTY_BASE*> SCH_SYMBOL::GetDynamicProperties( const SCH_SHEET_PA
 {
     std::vector<PROPERTY_BASE*> props;
 
-    auto getOrCreate = [&]( const wxString& aName, std::unique_ptr<PROPERTY_BASE> aProp )
-    {
-        auto it = m_dynamicPropertyCache.find( aName );
+    auto getOrCreateFieldProperty =
+            [&]( const wxString& aName )
+            {
+                auto it = m_fieldPropsStorageCache.find( aName );
 
-        if( it == m_dynamicPropertyCache.end() )
-            it = m_dynamicPropertyCache.emplace( aName, std::move( aProp ) ).first;
+                if( it == m_fieldPropsStorageCache.end() )
+                {
+                    auto prop = std::make_unique<SCH_SYMBOL_FIELD_PROPERTY>( aName );
+                    it = m_fieldPropsStorageCache.emplace( aName, std::move( prop ) ).first;
+                }
 
-        return it->second.get();
-    };
+                return it->second.get();
+            };
+
+    auto getOrCreatePinMapProperty =
+            [&]( const wxString& aName, const std::function<std::unique_ptr<PROPERTY_BASE>()>& aCreator )
+            {
+                auto it = m_pinMapPropsStorageCache.find( aName );
+
+                if( it == m_pinMapPropsStorageCache.end() )
+                    it = m_pinMapPropsStorageCache.emplace( aName, aCreator() ).first;
+
+                return it->second.get();
+            };
 
     for( const SCH_FIELD& field : GetFields() )
     {
@@ -735,7 +758,7 @@ std::vector<PROPERTY_BASE*> SCH_SYMBOL::GetDynamicProperties( const SCH_SHEET_PA
         if( PROPERTY_MANAGER::Instance().GetProperty( TYPE_HASH( SCH_SYMBOL ), name ) )
             continue;
 
-        props.push_back( getOrCreate( name, std::make_unique<SCH_SYMBOL_FIELD_PROPERTY>( name ) ) );
+        props.push_back( getOrCreateFieldProperty( name ) );
     }
 
     std::vector<const SCH_FIELD*> userFields;
@@ -757,7 +780,7 @@ std::vector<PROPERTY_BASE*> SCH_SYMBOL::GetDynamicProperties( const SCH_SHEET_PA
     for( const SCH_FIELD* field : userFields )
     {
         const wxString& name = field->GetUntranslatedName();
-        props.push_back( getOrCreate( name, std::make_unique<SCH_SYMBOL_FIELD_PROPERTY>( name ) ) );
+        props.push_back( getOrCreateFieldProperty( name ) );
     }
 
     for( PROPERTY_BASE* prop : GetCustomPropertiesAsInspectables() )
@@ -766,10 +789,21 @@ std::vector<PROPERTY_BASE*> SCH_SYMBOL::GetDynamicProperties( const SCH_SHEET_PA
     // Pin Map group: only meaningful when the symbol carries at least one effective associated footprint.
     if( HasEffectiveAssociatedFootprint() )
     {
-        props.push_back(
-                getOrCreate( PIN_MAP_FOOTPRINT_PROP, std::make_unique<SCH_SYMBOL_PIN_MAP_FOOTPRINT_PROPERTY>() ) );
-        props.push_back( getOrCreate( PIN_MAP_MODE_PROP, std::make_unique<SCH_SYMBOL_PIN_MAP_MODE_PROPERTY>() ) );
-        props.push_back( getOrCreate( PIN_MAP_NAME_PROP, std::make_unique<SCH_SYMBOL_PIN_MAP_NAME_PROPERTY>() ) );
+        props.push_back( getOrCreatePinMapProperty( PIN_MAP_FOOTPRINT_PROP,
+                []()
+                {
+                    return std::make_unique<SCH_SYMBOL_PIN_MAP_FOOTPRINT_PROPERTY>();
+                } ) );
+        props.push_back( getOrCreatePinMapProperty( PIN_MAP_MODE_PROP,
+                []()
+                {
+                    return std::make_unique<SCH_SYMBOL_PIN_MAP_MODE_PROPERTY>();
+                } ) );
+        props.push_back( getOrCreatePinMapProperty( PIN_MAP_NAME_PROP,
+                []()
+                {
+                    return std::make_unique<SCH_SYMBOL_PIN_MAP_NAME_PROPERTY>();
+                } ) );
 
         // One read-only row per symbol pin under a collapsible group, showing
         // the effective pad each pin resolves to.
@@ -784,8 +818,11 @@ std::vector<PROPERTY_BASE*> SCH_SYMBOL::GetDynamicProperties( const SCH_SHEET_PA
 
                     const wxString propName = PIN_MAP_ENTRY_PREFIX + number;
 
-                    props.push_back( getOrCreate(
-                            propName, std::make_unique<SCH_SYMBOL_PIN_MAP_ENTRY_PROPERTY>( propName, number ) ) );
+                    props.push_back( getOrCreatePinMapProperty( propName,
+                            [&]()
+                            {
+                                return std::make_unique<SCH_SYMBOL_PIN_MAP_ENTRY_PROPERTY>( propName, number );
+                            } ) );
                 }
             }
         }
@@ -805,12 +842,13 @@ void SCH_SYMBOL::Init( const VECTOR2I& pos )
     // The rotation/mirror transformation matrix. pos normal
     m_transform = TRANSFORM();
 
-    auto addField = [&]( FIELD_T id, SCH_LAYER_ID layer )
-    {
-        m_fields.emplace_back( this, id, GetDefaultFieldName( id, UNTRANSLATED ) );
-        m_fields.back().SetTextPos( pos );
-        m_fields.back().SetLayer( layer );
-    };
+    auto addField =
+            [&]( FIELD_T id, SCH_LAYER_ID layer )
+            {
+                m_fields.emplace_back( this, id, GetDefaultFieldName( id, UNTRANSLATED ) );
+                m_fields.back().SetTextPos( pos );
+                m_fields.back().SetLayer( layer );
+            };
 
     // construct only the mandatory fields
     addField( FIELD_T::REFERENCE, LAYER_REFERENCEPART );
@@ -820,7 +858,7 @@ void SCH_SYMBOL::Init( const VECTOR2I& pos )
     addField( FIELD_T::DESCRIPTION, LAYER_FIELDS );
 
     m_prefix = wxString( wxT( "U" ) );
-    m_isInNetlist = true;
+    m_doNetlist = true;
     m_passthroughMode = PASSTHROUGH_MODE::DEFAULT;
     m_signalName.clear();
 }
@@ -836,7 +874,9 @@ void SCH_SYMBOL::Serialize( google::protobuf::Any& aContainer ) const
 {
     kiapi::schematic::types::SchematicSymbolInstance symbol;
     Serialize( symbol );
-    aContainer.PackFrom( symbol );
+
+    if( !aContainer.PackFrom( symbol ) )
+        wxFAIL_MSG( wxT( "Failed to pack SCH_SYMBOL" ) );
 }
 
 
@@ -989,7 +1029,7 @@ bool SCH_SYMBOL::Deserialize( const kiapi::schematic::types::SchematicSymbolInst
         wxString   name = wxString::FromUTF8( fieldProto.name() );
         SCH_FIELD* existing = GetField( name );
 
-        // Don't duplicate existing or mandatory fields.
+        // Don't duplicate existing mandatory fields.
         if( existing && existing->IsMandatory() )
             continue;
 
@@ -1035,12 +1075,12 @@ bool SCH_SYMBOL::Deserialize( const kiapi::schematic::types::SchematicSymbolInst
         {
             m_pins.emplace_back( std::make_unique<SCH_PIN>( *pin ) );
             m_pins.back()->SetParent( this );
-            const_cast<::KIID&>( m_pins.back() ->m_Uuid ) = pin->m_Uuid;
+            const_cast<::KIID&>( m_pins.back()->m_Uuid ) = pin->m_Uuid;
         }
 
         UpdatePins();
 
-        for( SCH_PIN* pin : GetPins() )
+        for( SCH_PIN* pin : GetGraphicalPins( ALL_UNITS, ALL_BODY_STYLES ) )
         {
             if( pinAltMap.contains( pin->m_Uuid ) )
                 pin->SetAlt( pinAltMap.at( pin->m_Uuid ) );
@@ -1081,6 +1121,7 @@ bool SCH_SYMBOL::IsMovableFromAnchorPoint() const
 void SCH_SYMBOL::SetLibId( const LIB_ID& aLibId )
 {
     m_lib_id = aLibId;
+    BumpRefGeneration();
 }
 
 
@@ -1104,7 +1145,7 @@ void SCH_SYMBOL::SetLibSymbol( LIB_SYMBOL* aLibSymbol )
 
     // We've just reset the library symbol, so the lib_pins, which were just
     // pointers to the old symbol, need to be cleared.
-    for( auto& pin : m_pins )
+    for( std::unique_ptr<SCH_PIN>& pin : m_pins )
         pin->SetLibPin( nullptr );
 
     UpdatePins();
@@ -1197,13 +1238,10 @@ void SCH_SYMBOL::updatePins()
     if( !m_part )
         return;
 
-    for( SCH_PIN* libPin : m_part->GetPins() )
+    // NB: Don't filter by unit: this data-structure is used for all instances,
+    // some of which might have different units.
+    for( SCH_PIN* libPin : m_part->GetGraphicalPins( ALL_UNITS, m_bodyStyle ) )
     {
-        // NW: Don't filter by unit: this data-structure is used for all instances,
-        // some of which might have different units.
-        if( libPin->GetBodyStyle() && m_bodyStyle && m_bodyStyle != libPin->GetBodyStyle() )
-            continue;
-
         SCH_PIN* pin = nullptr;
 
         auto ii = pinUuidMap.find( libPin->GetNumber() );
@@ -1219,6 +1257,7 @@ void SCH_SYMBOL::updatePins()
         ii->second.erase( it );
         pin->GetAlternates() = libPin->GetAlternates();
         pin->SetLibPin( libPin );
+        pin->SetCustomProperties( libPin->GetCustomProperties() );
         pin->SetPosition( libPin->GetPosition() );
         pin->SetUnit( libPin->GetUnit() );
         pin->SetBodyStyle( libPin->GetBodyStyle() );
@@ -1434,13 +1473,16 @@ void SCH_SYMBOL::RemoveInstance( const SCH_SHEET_PATH& aInstancePath )
 
 void SCH_SYMBOL::RemoveInstance( const KIID_PATH& aInstancePath )
 {
-    bool removed = false;
-
     // Search for an existing path and remove it if found
-    // (search from back to avoid invalidating iterator on remove)
-    for( int ii = m_instances.size() - 1; ii >= 0; --ii )
+    auto indexIt = m_instancePathIndex.find( aInstancePath );
+
+    if( indexIt != m_instancePathIndex.end() )
     {
-        if( m_instances[ii].m_Path == aInstancePath )
+        size_t ii = indexIt->second;
+        wxASSERT( ii < m_instances.size() );
+        wxASSERT( m_instances[ii].m_Path == aInstancePath );
+
+        if( wxLog::IsAllowedTraceMask( traceSchSheetPaths ) )
         {
             wxLogTrace( traceSchSheetPaths,
                         wxS( "Removing symbol instance:\n"
@@ -1448,14 +1490,9 @@ void SCH_SYMBOL::RemoveInstance( const KIID_PATH& aInstancePath )
                              "    reference %s, unit %d from symbol %s." ),
                         aInstancePath.AsString(), m_instances[ii].m_Reference, m_instances[ii].m_Unit,
                         m_Uuid.AsString() );
-
-            m_instances.erase( m_instances.begin() + ii );
-            removed = true;
         }
-    }
 
-    if( removed )
-    {
+        m_instances.erase( m_instances.begin() + ii );
         rebuildInstancePathIndex();
         invalidateConnectivity();
     }
@@ -1468,7 +1505,10 @@ void SCH_SYMBOL::rebuildInstancePathIndex()
     m_instancePathIndex.reserve( m_instances.size() );
 
     for( size_t i = 0; i < m_instances.size(); ++i )
+    {
+        wxASSERT( m_instancePathIndex.find( m_instances[i].m_Path ) == m_instancePathIndex.end() );
         m_instancePathIndex[m_instances[i].m_Path] = i;
+    }
 }
 
 
@@ -1487,6 +1527,9 @@ void SCH_SYMBOL::AddHierarchicalReference( const SCH_SYMBOL_INSTANCE& aInstance 
 {
     SCH_SYMBOL_INSTANCE instance = aInstance;
     RemoveInstance( instance.m_Path );
+
+    // The flag judged the copied reference against its source path's suffix
+    instance.m_RefLacksSuffix = false;
 
     wxLogTrace( traceSchSheetPaths,
                 wxS( "Adding symbol '%s' instance:\n"
@@ -1511,9 +1554,53 @@ void SCH_SYMBOL::AddHierarchicalReference( const SCH_SYMBOL_INSTANCE& aInstance 
 
 const wxString SCH_SYMBOL::GetRef( const SCH_SHEET_PATH* sheet, bool aIncludeUnit ) const
 {
-    KIID_PATH path = sheet->Path();
+    return refFor( sheet, aIncludeUnit, true );
+}
+
+
+wxString SCH_SYMBOL::GetBaseRef( const SCH_SHEET_PATH* aSheet, bool aIncludeUnit ) const
+{
+    return refFor( aSheet, aIncludeUnit, false );
+}
+
+
+wxString SCH_SYMBOL::GetUnitRef( const SCH_SHEET_PATH* aSheet, int aUnit ) const
+{
+    return refFor( aSheet, true, true, aUnit );
+}
+
+
+static std::atomic<uint64_t> s_refGeneration{ 0 };
+
+
+uint64_t SCH_SYMBOL::RefGeneration()
+{
+    return s_refGeneration.load( std::memory_order_acquire );
+}
+
+
+void SCH_SYMBOL::BumpRefGeneration()
+{
+    s_refGeneration.fetch_add( 1, std::memory_order_acq_rel );
+}
+
+
+wxString SCH_SYMBOL::GetCurrentSheetRef() const
+{
+    if( const SCHEMATIC* schematic = Schematic() )
+        return GetRef( &schematic->CurrentSheet() );
+
+    return GetField( FIELD_T::REFERENCE )->GetText();
+}
+
+
+wxString SCH_SYMBOL::refFor( const SCH_SHEET_PATH* sheet, bool aIncludeUnit, bool aCompose,
+                             std::optional<int> aUnit ) const
+{
+    const KIID_PATH& path = sheet->PathRef();
     wxString  ref;
-    wxString  subRef;
+    int       instanceUnit = 0;
+    bool      onPath = false;
 
     const bool traceEnabled = wxLog::IsAllowedTraceMask( traceSchSymbolRef );
 
@@ -1529,7 +1616,8 @@ const wxString SCH_SYMBOL::GetRef( const SCH_SHEET_PATH* sheet, bool aIncludeUni
         const SCH_SYMBOL_INSTANCE& instance = m_instances[it->second];
 
         ref = instance.m_Reference;
-        subRef = SubReference( instance.m_Unit );
+        instanceUnit = instance.m_Unit;
+        onPath = true;
 
         if( traceEnabled )
             wxLogTrace( traceSchSymbolRef, "  MATCH FOUND: ref=%s", ref );
@@ -1555,8 +1643,28 @@ const wxString SCH_SYMBOL::GetRef( const SCH_SHEET_PATH* sheet, bool aIncludeUni
             wxLogTrace( traceSchSymbolRef, "  Using unannotated reference: %s", ref );
     }
 
-    if( aIncludeUnit && GetUnitCount() > 1 )
-        ref += subRef;
+    // Unannotated references stay recognisable, and a symbol not on this path has no suffix there
+    const bool compose = aCompose && onPath && ref.Last() != '?';
+    const int  unitCount = GetUnitCount();
+    const bool withUnit = aUnit || ( aIncludeUnit && unitCount > 1 );
+
+    if( aUnit )
+        ref += SubReference( *aUnit, false );
+    else if( withUnit && onPath )
+        ref += SubReference( instanceUnit );
+
+    const SCHEMATIC* schematic = compose ? Schematic() : nullptr;
+
+    // A unit shows its own sheet's suffix, while the package composes with the lowest suffix among its units
+    if( schematic && schematic->HasRefSuffixes() )
+    {
+        if( aUnit && *aUnit != GetUnitSelection( sheet ) )
+            ref += schematic->GetUnitRefSuffix( this, *sheet, *aUnit );
+        else if( withUnit || unitCount < 2 )
+            schematic->AppendRefSuffix( ref, *sheet );
+        else
+            ref += schematic->GetPackageRefSuffix( this, *sheet );
+    }
 
     if( traceEnabled )
         wxLogTrace( traceSchSymbolRef, "  Final reference: %s", ref );
@@ -1567,10 +1675,105 @@ const wxString SCH_SYMBOL::GetRef( const SCH_SHEET_PATH* sheet, bool aIncludeUni
 
 void SCH_SYMBOL::SetRefProp( const wxString& aRef )
 {
-    FIELD_VALIDATOR validator( FIELD_T::REFERENCE );
+    FIELD_VALIDATOR       validator( FIELD_T::REFERENCE );
+    const SCH_SHEET_PATH& sheet = Schematic()->CurrentSheet();
+    wxString              base;
 
-    if( validator.DoValidate( aRef, nullptr ) )
-        SetRef( &Schematic()->CurrentSheet(), aRef );
+    if( validator.DoValidate( aRef, nullptr ) && BaseRefFromUser( sheet, aRef, base ).IsEmpty() )
+        SetUserRef( sheet, base );
+}
+
+
+wxString SCH_SYMBOL::BaseRefFromUser( const SCH_SHEET_PATH& aSheet, const wxString& aText, wxString& aBase,
+                                      const SCHEMATIC* aSchematic ) const
+{
+    const SCHEMATIC* schematic = Schematic() ? Schematic() : aSchematic;
+
+    aBase = aText;
+
+    if( !schematic )
+        return wxEmptyString;
+
+    SCH_SYMBOL_INSTANCE existing;
+    const bool          onPath = GetInstance( existing, aSheet.Path() );
+    const wxString      own = schematic->GetRefSuffix( aSheet );
+    const wxString      package = schematic->GetPackageRefSuffix( this, aSheet );
+
+    // An unedited base may end in suffix text, as R12 with a suffix of 2
+    if( onPath && aText == existing.m_Reference )
+        return wxEmptyString;
+
+    // An echoed composed reference keeps its base even where a sibling suffix is longer
+    if( onPath && ( ( !own.IsEmpty() && aText == existing.m_Reference + own )
+                    || ( !package.IsEmpty() && aText == existing.m_Reference + package ) ) )
+    {
+        aBase = existing.m_Reference;
+        return wxEmptyString;
+    }
+
+    auto endsIn =
+            [&]( const wxString& aSuffix )
+            {
+                return !aSuffix.IsEmpty() && aText.length() > aSuffix.length() && aText.EndsWith( aSuffix );
+            };
+
+    // A unit of a package spanning sheets shows the package's suffix, which may be another sheet's
+    size_t matched = endsIn( own ) ? own.length() : 0;
+
+    if( endsIn( package ) )
+        matched = std::max( matched, package.length() );
+
+    wxString sibling;
+
+    // The longest suffix wins, since _B_A typed on the _A channel names the _B_A channel
+    for( const SCH_SHEET_PATH& path : schematic->Hierarchy().FindAllSheetsForScreen( aSheet.LastScreen() ) )
+    {
+        if( path == aSheet )
+            continue;
+
+        const wxString suffix = schematic->GetRefSuffix( path );
+
+        if( endsIn( suffix ) && suffix.length() > matched )
+        {
+            matched = suffix.length();
+            sibling = path.PathHumanReadable( false );
+        }
+    }
+
+    if( !sibling.IsEmpty() )
+        return wxString::Format( _( "%s ends with the reference suffix of sheet %s." ), aText, sibling );
+
+    aBase = aText.Left( aText.length() - matched );
+    return wxEmptyString;
+}
+
+
+void SCH_SYMBOL::SetUserRef( const SCH_SHEET_PATH& aSheet, const wxString& aBase )
+{
+    SetRef( &aSheet, aBase );
+
+    const SCHEMATIC* schematic = Schematic();
+
+    if( !schematic || !schematic->Settings().m_AnnotateReusedSheetSuffixes )
+        return;
+
+    std::vector<SCH_SHEET_PATH> copies;
+    const int                   unit = GetUnitSelection( &aSheet );
+
+    for( const SCH_SHEET_PATH& path : schematic->Hierarchy().FindAllSheetsForScreen( aSheet.LastScreen() ) )
+    {
+        if( path == aSheet )
+            continue;
+
+        // Copies that select different units keep their own bases, which the annotator pairs into packages
+        if( GetUnitCount() > 1 && GetUnitSelection( &path ) != unit )
+            return;
+
+        copies.push_back( path );
+    }
+
+    for( const SCH_SHEET_PATH& path : copies )
+        SetRef( &path, aBase );
 }
 
 
@@ -1581,17 +1784,32 @@ void SCH_SYMBOL::SetValueProp( const wxString& aValue )
 }
 
 
+void SCH_SYMBOL::SetRefLacksSuffix( const KIID_PATH& aPath, bool aLacksSuffix )
+{
+    if( auto it = m_instancePathIndex.find( aPath ); it != m_instancePathIndex.end() )
+        m_instances[it->second].m_RefLacksSuffix = aLacksSuffix;
+}
+
+
 void SCH_SYMBOL::SetRef( const SCH_SHEET_PATH* sheet, const wxString& ref )
 {
     KIID_PATH path = sheet->Path();
     const wxString previousPrefix = m_prefix;
-    const bool wasInNetlist = m_isInNetlist;
+    const bool wasDoNetlist = m_doNetlist;
     bool changed = false;
 
     if( auto it = m_instancePathIndex.find( path ); it != m_instancePathIndex.end() )
-        changed = std::exchange( m_instances[it->second].m_Reference, ref ) != ref;
+    {
+        SCH_SYMBOL_INSTANCE& instance = m_instances[it->second];
+        changed = std::exchange( instance.m_Reference, ref ) != ref;
+
+        if( changed )
+            instance.m_RefLacksSuffix = false;
+    }
     else
+    {
         AddHierarchicalReference( path, ref, m_unit );
+    }
 
     for( std::unique_ptr<SCH_PIN>& pin : m_pins )
         pin->ClearDefaultNetName( sheet );
@@ -1609,23 +1827,17 @@ void SCH_SYMBOL::SetRef( const SCH_SHEET_PATH* sheet, const wxString& ref )
         m_prefix = wxT( "U" );
 
     // Power symbols have references starting with # and are not included in netlists
-    m_isInNetlist = !ref.StartsWith( wxT( "#" ) );
+    m_doNetlist = !ref.StartsWith( wxT( "#" ) );
 
-    if( changed || m_prefix != previousPrefix || m_isInNetlist != wasInNetlist )
+    if( changed || m_prefix != previousPrefix || m_doNetlist != wasDoNetlist )
         invalidateConnectivity();
 }
 
 
-void SCH_SYMBOL::SetFieldText( const wxString& aFieldName, const wxString& aFieldText, const SCH_SHEET_PATH* aPath,
-                               const wxString& aVariantName )
+void SCH_SYMBOL::SetFieldText( SCH_FIELD* aField, const wxString& aFieldName, const wxString& aFieldText,
+                               const SCH_SHEET_PATH* aPath, const wxString& aVariantName )
 {
-    wxCHECK( !aFieldName.IsEmpty(), /* void */ );
-
-    SCH_FIELD* field = GetField( aFieldName );
-
-    wxCHECK( field, /* void */ );
-
-    switch( field->GetId() )
+    switch( aField->GetId() )
     {
     case FIELD_T::REFERENCE:
         wxCHECK( aPath, /* void */ );
@@ -1634,12 +1846,12 @@ void SCH_SYMBOL::SetFieldText( const wxString& aFieldName, const wxString& aFiel
 
     default:
     {
-        wxString defaultText = field->GetText( aPath );
+        wxString defaultText = aField->GetText( aPath );
 
         if( aVariantName.IsEmpty() )
         {
             if( aFieldText != defaultText )
-                field->SetText( aFieldText );
+                aField->SetText( aFieldText );
         }
         else
         {
@@ -1661,7 +1873,7 @@ void SCH_SYMBOL::SetFieldText( const wxString& aFieldName, const wxString& aFiel
 
             if( instance->m_Variants.contains( aVariantName ) )
             {
-                auto& fields = instance->m_Variants[aVariantName].m_Fields;
+                std::map<wxString, wxString>& fields = instance->m_Variants[aVariantName].m_Fields;
 
                 if( aFieldText != defaultText )
                 {
@@ -1693,20 +1905,27 @@ void SCH_SYMBOL::SetFieldText( const wxString& aFieldName, const wxString& aFiel
 }
 
 
-wxString SCH_SYMBOL::GetFieldText( const wxString& aFieldName, const SCH_SHEET_PATH* aPath,
+void SCH_SYMBOL::SetFieldText( const wxString& aFieldName, const wxString& aFieldText, const SCH_SHEET_PATH* aPath,
+                               const wxString& aVariantName )
+{
+    wxCHECK_MSG( !aFieldName.IsEmpty(), /* void */, wxT( "Can't set text on a field with no name!" ) );
+
+    SCH_FIELD* field = GetField( aFieldName );
+
+    wxCHECK_MSG( field, /* void */, wxT( "Can't set text on a field not yet added to the symbol!" ) );
+
+    SetFieldText( field, aFieldName, aFieldText, aPath, aVariantName );
+}
+
+
+wxString SCH_SYMBOL::GetFieldText( const SCH_FIELD* aField, const wxString& aFieldName, const SCH_SHEET_PATH* aPath,
                                    const wxString& aVariantName ) const
 {
-    wxCHECK( !aFieldName.IsEmpty(), wxEmptyString );
-
-    const SCH_FIELD* field = GetField( aFieldName );
-
-    wxCHECK( field, wxEmptyString );
-
-    switch( field->GetId() )
+    switch( aField->GetId() )
     {
     case FIELD_T::REFERENCE:
-        wxCHECK( aPath, field->GetText() );
-        return GetRef( aPath, false );
+        wxCHECK( aPath, aField->GetText() );
+        return GetBaseRef( aPath );
         break;
 
     case FIELD_T::FOOTPRINT:
@@ -1736,7 +1955,7 @@ wxString SCH_SYMBOL::GetFieldText( const wxString& aFieldName, const SCH_SHEET_P
     default:
         if( aVariantName.IsEmpty() )
         {
-            return field->GetText();
+            return aField->GetText();
         }
         else if( aPath )
         {
@@ -1764,7 +1983,20 @@ wxString SCH_SYMBOL::GetFieldText( const wxString& aFieldName, const SCH_SHEET_P
         break;
     }
 
-    return field->GetText();
+    return aField->GetText();
+}
+
+
+wxString SCH_SYMBOL::GetFieldText( const wxString& aFieldName, const SCH_SHEET_PATH* aPath,
+                                   const wxString& aVariantName ) const
+{
+    wxCHECK_MSG( !aFieldName.IsEmpty(), wxEmptyString, wxT( "Can't get text from a field with no name!" ) );
+
+    const SCH_FIELD* field = GetField( aFieldName );
+
+    wxCHECK_MSG( field, wxEmptyString, wxT( "Can't get text from a field not yet added to the symbol!" ) );
+
+    return GetFieldText( field, aFieldName, aPath, aVariantName );
 }
 
 
@@ -1884,9 +2116,9 @@ void SCH_SYMBOL::setVariantAttribute( bool aEnable, const SCH_SHEET_PATH* aInsta
                      wxString::Format( wxS( "Cannot set attribute for invalid sheet path '%s'." ),
                                        aInstance->PathHumanReadable() ) );
 
-        auto variant = instance->m_Variants.find( aVariantName );
+        auto it = instance->m_Variants.find( aVariantName );
 
-        if( variant == instance->m_Variants.end() )
+        if( it == instance->m_Variants.end() )
         {
             if( aEnable == this->*aBase )
                 return;
@@ -1898,7 +2130,7 @@ void SCH_SYMBOL::setVariantAttribute( bool aEnable, const SCH_SHEET_PATH* aInsta
             return;
         }
 
-        attribute = &( variant->second.*aOverride );
+        attribute = &( it->second.*aOverride );
     }
 
     if( *attribute == aEnable )
@@ -1951,13 +2183,25 @@ void SCH_SYMBOL::SetPinMapOverride( const PIN_MAP_INSTANCE_OVERRIDE& aOverride, 
     {
         instance->m_Variants[aVariantName].m_PinMapOverride = aOverride;
     }
-    else if( !aOverride.IsDefault() )
+    else if( aOverride != m_pinMapOverride )
     {
         SCH_SYMBOL_VARIANT variant( aVariantName );
 
         variant.InitializeAttributes( *this );
         variant.m_PinMapOverride = aOverride;
         AddVariant( *aInstance, variant );
+    }
+}
+
+
+void SCH_SYMBOL::ClearPinMapOverrides()
+{
+    m_pinMapOverride = PIN_MAP_INSTANCE_OVERRIDE();
+
+    for( SCH_SYMBOL_INSTANCE& instance : m_instances )
+    {
+        for( auto& [name, variant] : instance.m_Variants )
+            variant.m_PinMapOverride = PIN_MAP_INSTANCE_OVERRIDE();
     }
 }
 
@@ -2173,7 +2417,7 @@ const wxString SCH_SYMBOL::GetValue( const SCH_SHEET_PATH* aInstance, RESOLUTION
 
     // Fall back to default value when variant doesn't have an override
 
-    return GetField( FIELD_T::VALUE )->GetShownText( aInstance, aContext );
+    return GetField( FIELD_T::VALUE )->GetShownText( aInstance, aContext, aVariantName );
 }
 
 
@@ -2302,8 +2546,8 @@ void SCH_SYMBOL::RemoveField( const wxString& aFieldName )
 
             for( SCH_SYMBOL_INSTANCE& instance : m_instances )
             {
-                for( auto& variant : instance.m_Variants )
-                    variant.second.m_Fields.erase( fieldName );
+                for( auto& [name, variant] : instance.m_Variants )
+                    variant.m_Fields.erase( fieldName );
             }
 
             invalidateConnectivity();
@@ -2445,7 +2689,7 @@ void SCH_SYMBOL::SyncOtherUnits( const SCH_SHEET_PATH& aSourceSheet, SCH_COMMIT&
             SCH_SCREEN*              screen = sheet.LastScreen();
             std::vector<SCH_SYMBOL*> otherUnits;
 
-            CollectOtherUnits( ref, m_unit, m_lib_id, sheet, &otherUnits );
+            CollectOtherUnits( ref, GetUnitSelection( &aSourceSheet ), m_lib_id, sheet, &otherUnits );
 
             for( SCH_SYMBOL* otherUnit : otherUnits )
             {
@@ -2615,10 +2859,10 @@ const SCH_PIN* SCH_SYMBOL::GetPin( const VECTOR2I& aPos ) const
         int pin_unit = pin->GetLibPin() ? pin->GetLibPin()->GetUnit() : GetUnit();
         int pin_bodyStyle = pin->GetLibPin() ? pin->GetLibPin()->GetBodyStyle() : GetBodyStyle();
 
-        if( pin_unit > 0 && pin_unit != GetUnit() )
+        if( pin_unit != ALL_UNITS && pin_unit != GetUnit() )
             continue;
 
-        if( pin_bodyStyle > 0 && pin_bodyStyle != GetBodyStyle() )
+        if( pin_bodyStyle != ALL_BODY_STYLES && pin_bodyStyle != GetBodyStyle() )
             continue;
 
         if( pin->GetPosition() == aPos )
@@ -2641,7 +2885,7 @@ std::vector<SCH_PIN*> SCH_SYMBOL::GetLibPins() const
 std::vector<SCH_PIN*> SCH_SYMBOL::GetAllLibPins() const
 {
     if( m_part )
-        return m_part->GetPins();
+        return m_part->GetGraphicalPins( ALL_UNITS, ALL_BODY_STYLES );
 
     return std::vector<SCH_PIN*>();
 }
@@ -2678,7 +2922,7 @@ std::vector<const SCH_PIN*> SCH_SYMBOL::GetPins( const SCH_SHEET_PATH* aSheet ) 
 
     for( const std::unique_ptr<SCH_PIN>& pin : m_pins )
     {
-        if( unit && pin->GetUnit() && pin->GetUnit() != unit )
+        if( unit != ALL_UNITS && pin->GetUnit() != ALL_UNITS && pin->GetUnit() != unit )
             continue;
 
         pins.push_back( pin.get() );
@@ -2701,7 +2945,7 @@ std::vector<SCH_PIN*> SCH_SYMBOL::GetPins( const SCH_SHEET_PATH* aSheet )
 
     for( const std::unique_ptr<SCH_PIN>& pin : m_pins )
     {
-        if( unit && pin->GetUnit() && pin->GetUnit() != unit )
+        if( unit != ALL_UNITS && pin->GetUnit() != ALL_UNITS && pin->GetUnit() != unit )
             continue;
 
         pins.push_back( pin.get() );
@@ -2711,10 +2955,32 @@ std::vector<SCH_PIN*> SCH_SYMBOL::GetPins( const SCH_SHEET_PATH* aSheet )
 }
 
 
-std::vector<SCH_PIN*> SCH_SYMBOL::GetPins() const
+std::vector<SCH_PIN*> SCH_SYMBOL::GetGraphicalPins( int aUnit, int aBodyStyle ) const
 {
-    // Back-compat shim: return graphical pins for all units/body styles, violating const
-    return const_cast<SCH_SYMBOL*>( this )->GetPins( nullptr );
+    std::vector<SCH_PIN*> pins;
+
+    for( const std::unique_ptr<SCH_PIN>& pin : m_pins )
+    {
+        // Unit filtering:
+        if( aUnit != ALL_UNITS
+                && pin->GetUnit() != ALL_UNITS
+                && pin->GetUnit() != aUnit )
+        {
+            continue;
+        }
+
+        // Body style filtering:
+        if( aBodyStyle != ALL_BODY_STYLES
+                && pin->GetBodyStyle() != ALL_BODY_STYLES
+                && pin->GetBodyStyle() != aBodyStyle )
+        {
+            continue;
+        }
+
+        pins.push_back( pin.get() );
+    }
+
+    return pins;
 }
 
 
@@ -2724,15 +2990,19 @@ void SCH_SYMBOL::swapData( SCH_ITEM* aItem )
 
     SCH_SYMBOL* symbol = static_cast<SCH_SYMBOL*>( aItem );
 
+    std::swap( m_pos, symbol->m_pos );
     std::swap( m_lib_id, symbol->m_lib_id );
+    std::swap( m_prefix, symbol->m_prefix );
 
-    m_pins.swap( symbol->m_pins ); // std::vector's swap()
+    {
+        m_pins.swap( symbol->m_pins ); // std::vector's swap()
 
-    for( std::unique_ptr<SCH_PIN>& pin : symbol->m_pins )
-        pin->SetParent( symbol );
+        for( std::unique_ptr<SCH_PIN>& pin : symbol->m_pins )
+            pin->SetParent( symbol );
 
-    for( std::unique_ptr<SCH_PIN>& pin : m_pins )
-        pin->SetParent( this );
+        for( std::unique_ptr<SCH_PIN>& pin : m_pins )
+            pin->SetParent( this );
+    }
 
     LIB_SYMBOL* libSymbol = symbol->m_part.release();
     symbol->m_part = std::move( m_part );
@@ -2740,18 +3010,21 @@ void SCH_SYMBOL::swapData( SCH_ITEM* aItem )
     m_part.reset( libSymbol );
     UpdatePins();
 
-    std::swap( m_pos, symbol->m_pos );
+    {
+        m_fields.swap( symbol->m_fields ); // std::vector's swap()
 
-    m_fields.swap( symbol->m_fields ); // std::vector's swap()
+        for( SCH_FIELD& field : symbol->m_fields )
+            field.SetParent( symbol );
 
-    for( SCH_FIELD& field : symbol->m_fields )
-        field.SetParent( symbol );
+        for( SCH_FIELD& field : m_fields )
+            field.SetParent( this );
+    }
 
-    for( SCH_FIELD& field : m_fields )
-        field.SetParent( this );
+    std::swap( m_pinNameOffset, symbol->m_pinNameOffset );
+    std::swap( m_showPinNames, symbol->m_showPinNames );
+    std::swap( m_showPinNumbers, symbol->m_showPinNumbers );
 
     TRANSFORM tmp = m_transform;
-
     m_transform = symbol->m_transform;
     symbol->m_transform = tmp;
 
@@ -2763,9 +3036,12 @@ void SCH_SYMBOL::swapData( SCH_ITEM* aItem )
     std::swap( m_pinMapOverride, symbol->m_pinMapOverride );
 
     std::swap( m_instances, symbol->m_instances );
+    BumpRefGeneration();
     std::swap( m_instancePathIndex, symbol->m_instancePathIndex );
     std::swap( m_schLibSymbolName, symbol->m_schLibSymbolName );
+    std::swap( m_doNetlist, symbol->m_doNetlist );
     std::swap( m_passthroughMode, symbol->m_passthroughMode );
+    std::swap( m_signalName, symbol->m_signalName );
 
     m_variantSymbolCache.clear();
     symbol->m_variantSymbolCache.clear();
@@ -2821,8 +3097,8 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token, i
 }
 
 
-bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
-                                 const wxString& aVariantName, int aDepth ) const
+bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token, const wxString& aVariantName,
+                                 int aDepth ) const
 {
     // Per-thread regex.  CONNECTION_GRAPH::resolveAllDrivers calls this from worker
     // threads, and wxRegEx::Matches is not safe to call concurrently on one instance.
@@ -2840,8 +3116,6 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
 
     if( !schematic )
         return false;
-
-    wxString variant = aVariantName;
 
     if( SCH_CONNECTIVITY::INPUT_TEXT_SCOPE::Active()
         && ( operatingPoint.Matches( *token ) || token->StartsWith( wxS( "NET_NAME(" ) )
@@ -2866,7 +3140,10 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
         embeddedFilesStack.push_back( schematic->GetEmbeddedFiles() );
 
         if( m_part )
+        {
+            m_part->AppendParentEmbeddedFiles( embeddedFilesStack );
             embeddedFilesStack.push_back( m_part->GetEmbeddedFiles() );
+        }
 
         simLibMgr.SetFilesStack( std::move( embeddedFilesStack ) );
 
@@ -2945,13 +3222,9 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
         if( token->IsSameAs( fieldName, false ) )
         {
             if( field.GetId() == FIELD_T::REFERENCE )
-            {
                 *token = GetRef( aPath, true );
-            }
             else
-            {
                 *token = field.GetShownText( aPath, INTERNAL, aVariantName, aDepth + 1 );
-            }
 
             return true;
         }
@@ -2980,7 +3253,7 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
 
     if( token->IsSameAs( wxT( "FOOTPRINT_LIBRARY" ) ) )
     {
-        wxString footprint = GetFootprintFieldText( aPath, INTERNAL );
+        wxString footprint = GetFootprintFieldText( aPath, INTERNAL, aVariantName );
 
         wxArrayString parts = wxSplit( footprint, ':' );
 
@@ -2993,7 +3266,7 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
     }
     else if( token->IsSameAs( wxT( "FOOTPRINT_NAME" ) ) )
     {
-        wxString footprint = GetFootprintFieldText( aPath, INTERNAL );
+        wxString footprint = GetFootprintFieldText( aPath, INTERNAL, aVariantName );
 
         wxArrayString parts = wxSplit( footprint, ':' );
 
@@ -3048,7 +3321,7 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
     {
         *token = wxEmptyString;
 
-        if( aPath->GetExcludedFromBOM( variant ) || this->ResolveExcludedFromBOM( aPath, variant ) )
+        if( aPath->GetExcludedFromBOM( aVariantName ) || this->ResolveExcludedFromBOM( aPath, aVariantName ) )
             *token = wxS( "Excluded from BOM" );
 
         return true;
@@ -3057,7 +3330,7 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
     {
         *token = wxEmptyString;
 
-        if( aPath->GetExcludedFromBoard( variant ) || this->ResolveExcludedFromBoard( aPath, variant ) )
+        if( aPath->GetExcludedFromBoard( aVariantName ) || this->ResolveExcludedFromBoard( aPath, aVariantName ) )
             *token = wxS( "Excluded from board" );
 
         return true;
@@ -3066,7 +3339,7 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
     {
         *token = wxEmptyString;
 
-        if( aPath->GetExcludedFromSim( variant ) || this->ResolveExcludedFromSim( aPath, variant ) )
+        if( aPath->GetExcludedFromSim( aVariantName ) || this->ResolveExcludedFromSim( aPath, aVariantName ) )
             *token = wxS( "Excluded from simulation" );
 
         return true;
@@ -3075,7 +3348,7 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
     {
         *token = wxEmptyString;
 
-        if( aPath->GetDNP( variant ) || this->ResolveDNP( aPath, variant ) )
+        if( aPath->GetDNP( aVariantName ) || this->ResolveDNP( aPath, aVariantName ) )
             *token = wxS( "DNP" );
 
         return true;
@@ -3089,24 +3362,25 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
         wxString pinNumber = token->AfterFirst( '(' );
         pinNumber = pinNumber.BeforeLast( ')' );
 
-        auto resolvePinConnection = [&]( const SCH_PIN& pin, const SCH_SHEET_PATH& path )
-        {
-            const bool local = token->StartsWith( wxS( "SHORT_NET_NAME" ) );
-            const auto name = pin.GetConnectionName( &path, local );
+        auto resolvePinConnection =
+                [&]( const SCH_PIN& pin, const SCH_SHEET_PATH& path )
+                {
+                    const bool                    local = token->StartsWith( wxS( "SHORT_NET_NAME" ) );
+                    const std::optional<wxString> name = pin.GetConnectionName( &path, local );
 
-            if( !name )
-            {
-                token->clear();
-                return;
-            }
+                    if( !name )
+                    {
+                        token->clear();
+                        return;
+                    }
 
-            if( local )
-                *token = name->Lower().StartsWith( wxS( "unconnected" ) ) ? wxString( "NC" ) : *name;
-            else if( token->StartsWith( wxS( "NET_NAME" ) ) )
-                *token = *name;
-            else if( token->StartsWith( wxS( "NET_CLASS" ) ) )
-                *token = pin.GetEffectiveNetClass( &path )->GetName();
-        };
+                    if( local )
+                        *token = name->Lower().StartsWith( wxS( "unconnected" ) ) ? wxString( "NC" ) : *name;
+                    else if( token->StartsWith( wxS( "NET_NAME" ) ) )
+                        *token = *name;
+                    else if( token->StartsWith( wxS( "NET_CLASS" ) ) )
+                        *token = pin.GetEffectiveNetClass( &path )->GetName();
+                };
 
         bool isReferenceFunction = token->StartsWith( wxT( "REFERENCE(" ) );
         bool isShortReferenceFunction = token->StartsWith( wxT( "SHORT_REFERENCE(" ) );
@@ -3143,8 +3417,8 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
                     if( isReferenceFunction )
                     {
                         // Return the full unit reference (e.g., "J601A")
-                        if( pinUnit > 0 )
-                            result = GetRef( aPath, false ) + SubReference( pinUnit, false );
+                        if( pinUnit != ALL_UNITS )
+                            result = GetUnitRef( aPath, pinUnit );
                         else
                             result = GetRef( aPath, false );
                     }
@@ -3156,7 +3430,7 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
                     else if( isUnitFunction )
                     {
                         // Return only the unit letter (e.g., "A")
-                        if( pinUnit > 0 )
+                        if( pinUnit != ALL_UNITS )
                             result = SubReference( pinUnit, false );
                         else
                             result = wxEmptyString;
@@ -3339,21 +3613,21 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token,
         if( name == wxS( "Reference" ) )
             sourceValue = GetRef( aPath );
         else if( name == wxS( "Value" ) )
-            sourceValue = GetValue( aPath, RAW_VALUE, variant );
+            sourceValue = GetValue( aPath, RAW_VALUE, aVariantName );
         else if( name == wxS( "Unit" ) )
             sourceValue = GetUnitSelection( aPath );
         else if( name == wxS( "Exclude From Simulation" ) )
-            sourceValue = GetExcludedFromSim( aPath, variant );
+            sourceValue = GetExcludedFromSim( aPath, aVariantName );
         else if( name == wxS( "Exclude From Bill of Materials" ) )
-            sourceValue = GetExcludedFromBOM( aPath, variant );
+            sourceValue = GetExcludedFromBOM( aPath, aVariantName );
         else if( name == wxS( "Exclude From Board" ) )
-            sourceValue = GetExcludedFromBoard( aPath, variant );
+            sourceValue = GetExcludedFromBoard( aPath, aVariantName );
         else if( name == wxS( "Exclude From Position Files" ) )
-            sourceValue = GetExcludedFromPosFiles( aPath, variant );
+            sourceValue = GetExcludedFromPosFiles( aPath, aVariantName );
         else if( name == wxS( "Do not Populate" ) )
-            sourceValue = GetDNP( aPath, variant );
+            sourceValue = GetDNP( aPath, aVariantName );
         else if( auto* instanceProperty = dynamic_cast<SCH_SYMBOL_INSTANCE_PROPERTY*>( property ) )
-            sourceValue = instanceProperty->ValueForInstance( this, aPath, variant );
+            sourceValue = instanceProperty->ValueForInstance( this, aPath, aVariantName );
         else
             sourceValue = Get( property );
 
@@ -3388,6 +3662,8 @@ void SCH_SYMBOL::ClearAnnotation( const SCH_SHEET_PATH* aSheetPath, bool aResetP
                     instance.m_Reference = UTIL::GetRefDesUnannotated( m_prefix );
                 else
                     instance.m_Reference = UTIL::GetRefDesUnannotated( instance.m_Reference );
+
+                instance.m_RefLacksSuffix = false;
             }
         }
     }
@@ -3399,11 +3675,15 @@ void SCH_SYMBOL::ClearAnnotation( const SCH_SHEET_PATH* aSheetPath, bool aResetP
                 instance.m_Reference = UTIL::GetRefDesUnannotated( m_prefix );
             else
                 instance.m_Reference = UTIL::GetRefDesUnannotated( instance.m_Reference );
+
+            instance.m_RefLacksSuffix = false;
         }
     }
 
     for( std::unique_ptr<SCH_PIN>& pin : m_pins )
         pin->ClearDefaultNetName( aSheetPath );
+
+    invalidateConnectivity();
 
     // Only modify the REFERENCE field text when clearing ALL annotations (aSheetPath is NULL).
     // When clearing for a specific sheet path, we must preserve the field text because it serves
@@ -3740,28 +4020,29 @@ void SCH_SYMBOL::GetMsgPanelInfo( EDA_DRAW_FRAME* aFrame, std::vector<MSG_PANEL_
     SCH_SHEET_PATH* currentSheet = schframe ? &schframe->GetCurrentSheet() : nullptr;
     wxString        currentVariant = Schematic() ? Schematic()->GetCurrentVariant() : wxString();
 
-    auto addExcludes = [&]()
-    {
-        wxArrayString msgs;
+    auto addExcludes =
+            [&]()
+            {
+                wxArrayString msgs;
 
-        if( GetExcludedFromSim() )
-            msgs.Add( _( "Simulation" ) );
+                if( GetExcludedFromSim() )
+                    msgs.Add( _( "Simulation" ) );
 
-        if( GetExcludedFromBOM() )
-            msgs.Add( _( "BOM" ) );
+                if( GetExcludedFromBOM() )
+                    msgs.Add( _( "BOM" ) );
 
-        if( GetExcludedFromBoard() )
-            msgs.Add( _( "Board" ) );
+                if( GetExcludedFromBoard() )
+                    msgs.Add( _( "Board" ) );
 
-        if( GetDNP( currentSheet, currentVariant ) )
-            msgs.Add( _( "DNP" ) );
+                if( GetDNP( currentSheet, currentVariant ) )
+                    msgs.Add( _( "DNP" ) );
 
-        msg = wxJoin( msgs, '|' );
-        msg.Replace( '|', wxS( ", " ) );
+                msg = wxJoin( msgs, '|' );
+                msg.Replace( '|', wxS( ", " ) );
 
-        if( !msg.empty() )
-            aList.emplace_back( _( "Exclude from" ), msg );
-    };
+                if( !msg.empty() )
+                    aList.emplace_back( _( "Exclude from" ), msg );
+            };
 
     // part and alias can differ if alias is not the root
     if( m_part )
@@ -3852,12 +4133,10 @@ BITMAPS SCH_SYMBOL::GetMenuImage() const
 
 EMBEDDED_FILES* SCH_SYMBOL::GetEmbeddedFiles()
 {
-    std::unique_ptr<LIB_SYMBOL>& libSymbolRef = GetLibSymbolRef();
+    if( std::unique_ptr<LIB_SYMBOL>& libSymbol = GetLibSymbolRef() )
+        return libSymbol->GetEmbeddedFiles();
 
-    if( !libSymbolRef )
-        return nullptr;
-
-    return GetLibSymbolRef()->GetEmbeddedFiles();
+    return nullptr;
 }
 
 
@@ -3933,13 +4212,16 @@ bool SCH_SYMBOL::Matches( const EDA_SEARCH_DATA& aSearchData, void* aAuxData ) c
     // Fields are searched as separate items
 
     // Search non-field lib draw items (pins, graphical text) for completeness.
-    for( const SCH_ITEM& drawItem : GetLibSymbolRef()->GetDrawItems() )
+    if( const std::unique_ptr<LIB_SYMBOL>& libSymbol = GetLibSymbolRef() )
     {
-        if( drawItem.Type() == SCH_FIELD_T )
-            continue;
+        for( const SCH_ITEM& drawItem : libSymbol->GetDrawItems() )
+        {
+            if( drawItem.Type() == SCH_FIELD_T )
+                continue;
 
-        if( drawItem.Matches( aSearchData, aAuxData ) )
-            return true;
+            if( drawItem.Matches( aSearchData, aAuxData ) )
+                return true;
+        }
     }
 
     // Symbols are searchable via the child field and pin item text.
@@ -3951,13 +4233,14 @@ void SCH_SYMBOL::GetEndPoints( std::vector<DANGLING_END_ITEM>& aItemList )
 {
     for( std::unique_ptr<SCH_PIN>& pin : m_pins )
     {
-        SCH_PIN* lib_pin = pin->GetLibPin();
+        if( SCH_PIN* lib_pin = pin->GetLibPin() )
+        {
+            if( lib_pin->GetUnit() != ALL_UNITS && m_unit != ALL_UNITS && m_unit != lib_pin->GetUnit() )
+                continue;
 
-        if( lib_pin && lib_pin->GetUnit() && m_unit && ( m_unit != lib_pin->GetUnit() ) )
-            continue;
-
-        DANGLING_END_ITEM item( PIN_END, lib_pin, GetPinPhysicalPosition( lib_pin ), this );
-        aItemList.push_back( item );
+            DANGLING_END_ITEM item( PIN_END, lib_pin, GetPinPhysicalPosition( lib_pin ), this );
+            aItemList.push_back( item );
+        }
     }
 }
 
@@ -4056,11 +4339,15 @@ bool SCH_SYMBOL::HasConnectivityChanges( const SCH_ITEM* aItem, const SCH_SHEET_
     if( GetUnitSelection( aInstance ) != symbol->GetUnitSelection( aInstance ) )
         return true;
 
-    if( GetRef( aInstance ) != symbol->GetRef( aInstance ) )
+    // Both sit on one path, so their bases differ exactly when their references do
+    if( GetBaseRef( aInstance ) != symbol->GetBaseRef( aInstance ) )
         return true;
 
     // Power symbol value field changes are connectivity changes.
     if( IsPower() && ( GetValue( aInstance, FOR_NETNAME ) != symbol->GetValue( aInstance, FOR_NETNAME ) ) )
+        return true;
+
+    if( IsLocalPower() != symbol->IsLocalPower() )
         return true;
 
     if( m_pins.size() != symbol->m_pins.size() )
@@ -4087,10 +4374,10 @@ std::vector<VECTOR2I> SCH_SYMBOL::GetConnectionPoints() const
         int pin_unit = pin->GetLibPin() ? pin->GetLibPin()->GetUnit() : GetUnit();
         int pin_bodyStyle = pin->GetLibPin() ? pin->GetLibPin()->GetBodyStyle() : GetBodyStyle();
 
-        if( pin_unit > 0 && pin_unit != GetUnit() )
+        if( pin_unit != ALL_UNITS && pin_unit != GetUnit() )
             continue;
 
-        if( pin_bodyStyle > 0 && pin_bodyStyle != GetBodyStyle() )
+        if( pin_bodyStyle != ALL_BODY_STYLES && pin_bodyStyle != GetBodyStyle() )
             continue;
 
         retval.push_back( m_transform.TransformCoordinate( pin->GetLocalPosition() ) + m_pos );
@@ -4120,7 +4407,7 @@ SCH_ITEM* SCH_SYMBOL::GetDrawItem( const VECTOR2I& aPosition, KICAD_T aType )
 wxString SCH_SYMBOL::GetItemDescription( UNITS_PROVIDER* aUnitsProvider, bool aFull ) const
 {
     return wxString::Format( _( "Symbol %s [%s]" ),
-                             KIUI::EllipsizeMenuText( GetField( FIELD_T::REFERENCE )->GetText() ),
+                             KIUI::EllipsizeMenuText( GetCurrentSheetRef() ),
                              KIUI::EllipsizeMenuText( GetLibId().GetLibItemName() ) );
 }
 
@@ -4179,10 +4466,10 @@ INSPECT_RESULT SCH_SYMBOL::Visit( INSPECTOR aInspector, void* aTestData, const s
                 int pin_unit = pin->GetLibPin() ? pin->GetLibPin()->GetUnit() : GetUnit();
                 int pin_bodyStyle = pin->GetLibPin() ? pin->GetLibPin()->GetBodyStyle() : GetBodyStyle();
 
-                if( pin_unit > 0 && pin_unit != GetUnit() )
+                if( pin_unit != ALL_UNITS && pin_unit != GetUnit() )
                     continue;
 
-                if( pin_bodyStyle > 0 && pin_bodyStyle != GetBodyStyle() )
+                if( pin_bodyStyle != ALL_BODY_STYLES && pin_bodyStyle != GetBodyStyle() )
                     continue;
 
                 if( INSPECT_RESULT::QUIT == aInspector( pin.get(), (void*) this ) )
@@ -4213,12 +4500,31 @@ bool SCH_SYMBOL::operator<( const SCH_ITEM& aItem ) const
     if( m_pos.y != symbol->m_pos.y )
         return m_pos.y < symbol->m_pos.y;
 
+    if( m_prefix != symbol->m_prefix )
+        return m_prefix < symbol->m_prefix;
+
+    if( m_schLibSymbolName != symbol->m_schLibSymbolName )
+        return m_schLibSymbolName < symbol->m_schLibSymbolName;
+
     return m_Uuid < aItem.m_Uuid; // Ensure deterministic sort
 }
 
 
 bool SCH_SYMBOL::operator==( const SCH_SYMBOL& aSymbol ) const
 {
+    // Don't compare m_lib_id: it may be instance-specific.  Compare m_schLibSymbolName
+    // instead.
+    if( m_schLibSymbolName != aSymbol.m_schLibSymbolName )
+        return false;
+
+    // m_prefix is an interesting one.  It's sort of part of the annotation, which we don't
+    // compare, but it's also sort of a higher level than the annotation itself.  For now,
+    // we skip it along with the annotation (FIELD_T::REFERENCE).
+#if 0
+    if( m_prefix != aSymbol.m_prefix )
+        return false;
+#endif
+
     std::vector<SCH_FIELD*> fields, otherFields;
 
     GetFields( fields, false );
@@ -4233,6 +4539,39 @@ bool SCH_SYMBOL::operator==( const SCH_SYMBOL& aSymbol ) const
             continue;
 
         if( fields[ii]->GetText().Cmp( otherFields[ii]->GetText() ) != 0 )
+            return false;
+    }
+
+    if( m_doNetlist != aSymbol.m_doNetlist )
+        return false;
+
+    if( m_passthroughMode != aSymbol.m_passthroughMode )
+        return false;
+
+    // m_signalName has more to do with the placement on the schematic than the symbol itself
+#if 0
+    if( m_signalName != aSymbol.m_signalName )
+        return false;
+#endif
+
+    // Running the pin compare on matched pins found with GetPin( number) will match all same-numbered
+    // pins in the first symbol with the first pin of that number in the second symbol.  Sort the pins
+    // instead, which results in a more "complete" matching of source and other pins.
+    std::set<SCH_PIN*, SCH_SYMBOL::cmp_pins> sortedPins;
+    std::set<SCH_PIN*, SCH_SYMBOL::cmp_pins> sortedOtherPins;
+
+    for( const std::unique_ptr<SCH_PIN>& pin : m_pins )
+        sortedPins.insert( pin.get() );
+
+    for( const std::unique_ptr<SCH_PIN>& pin : aSymbol.m_pins )
+        sortedOtherPins.insert( pin.get() );
+
+    if( sortedPins.size() != sortedOtherPins.size() )
+        return false;
+
+    for( auto aIt = sortedPins.begin(), bIt = sortedOtherPins.begin(); aIt != sortedPins.end(); ++aIt, ++bIt )
+    {
+        if( !( *aIt )->operator==( *( *bIt ) ) )
             return false;
     }
 
@@ -4255,26 +4594,33 @@ SCH_SYMBOL& SCH_SYMBOL::operator=( const SCH_SYMBOL& aSymbol )
     {
         SYMBOL::operator=( aSymbol );
 
+        m_pos = aSymbol.m_pos;
         m_lib_id = aSymbol.m_lib_id;
+        m_prefix = aSymbol.m_prefix;
 
         // Pin relinking still needs the previous library's alternate definitions.
         auto oldPart = std::exchange( m_part, aSymbol.m_part ? std::make_unique<LIB_SYMBOL>( *aSymbol.m_part )
-                                                          : nullptr );
+                                                             : nullptr );
 
-        m_pos = aSymbol.m_pos;
         m_unit = aSymbol.m_unit;
         m_bodyStyle = aSymbol.m_bodyStyle;
         m_transform = aSymbol.m_transform;
 
         m_instances = aSymbol.m_instances;
         m_instancePathIndex = aSymbol.m_instancePathIndex;
+        BumpRefGeneration();
+        m_doNetlist = aSymbol.m_doNetlist;
+        m_passthroughMode = aSymbol.m_passthroughMode;
+        m_signalName = aSymbol.m_signalName;
         m_pinMapOverride = aSymbol.m_pinMapOverride;
 
-        m_fields = aSymbol.m_fields; // std::vector's assignment operator
+        {
+            m_fields = aSymbol.m_fields; // std::vector's assignment operator
 
-        // Reparent fields after assignment to new symbol.
-        for( SCH_FIELD& field : m_fields )
-            field.SetParent( this );
+            // Reparent fields after assignment to new symbol.
+            for( SCH_FIELD& field : m_fields )
+                field.SetParent( this );
+        }
 
         UpdatePins();
         m_variantSymbolCache.clear();
@@ -4332,10 +4678,10 @@ bool SCH_SYMBOL::doIsConnected( const VECTOR2I& aPosition ) const
 
         // Collect only pins attached to the current unit and convert.
         // others are not associated to this symbol instance
-        if( pin->GetUnit() > 0 && pin->GetUnit() != GetUnit() )
+        if( pin->GetUnit() != ALL_UNITS && pin->GetUnit() != GetUnit() )
             continue;
 
-        if( pin->GetBodyStyle() > 0 && pin->GetBodyStyle() != GetBodyStyle() )
+        if( pin->GetBodyStyle() != ALL_BODY_STYLES && pin->GetBodyStyle() != GetBodyStyle() )
             continue;
 
         if( pin->GetLocalPosition() == new_pos )
@@ -4346,9 +4692,9 @@ bool SCH_SYMBOL::doIsConnected( const VECTOR2I& aPosition ) const
 }
 
 
-bool SCH_SYMBOL::IsInNetlist() const
+bool SCH_SYMBOL::DoNetList() const
 {
-    return m_isInNetlist;
+    return m_doNetlist;
 }
 
 
@@ -4365,7 +4711,7 @@ void SCH_SYMBOL::Plot( PLOTTER* aPlotter, bool aBackground, const SCH_PLOT_OPTS&
     {
         bool usingAlternate = ( effectiveSym != m_part.get() );
 
-        std::vector<const SCH_PIN*> libPins = effectiveSym->GetGraphicalPins( GetUnit(), GetBodyStyle() );
+        std::vector<SCH_PIN*> libPins = effectiveSym->GetGraphicalPins( GetUnit(), GetBodyStyle() );
 
         // Copy the source so we can re-orient and translate it.
         LIB_SYMBOL            tempSymbol( *effectiveSym );
@@ -4406,7 +4752,7 @@ void SCH_SYMBOL::Plot( PLOTTER* aPlotter, bool aBackground, const SCH_PLOT_OPTS&
         aPlotter->StartBlock( nullptr );
 
         wxString variant = Schematic() ? Schematic()->GetCurrentVariant() : wxString();
-        bool            dnp = GetDNP( sheet, variant );
+        bool     dnp = GetDNP( sheet, variant );
 
         for( bool local_background : { true, false } )
         {
@@ -4417,8 +4763,10 @@ void SCH_SYMBOL::Plot( PLOTTER* aPlotter, bool aBackground, const SCH_PLOT_OPTS&
                 field.ClearRenderCache();
                 field.Plot( aPlotter, local_background, aPlotOpts, GetUnit(), GetBodyStyle(), m_pos, dnp );
 
-                if( IsSymbolLikePowerLocalLabel() && field.GetId() == FIELD_T::VALUE
-                    && ( field.IsVisible() || field.IsForceVisible() ) )
+                if( IsSymbolLikePowerLocalLabel()
+                        && field.GetId() == FIELD_T::VALUE
+                        && ( field.IsVisible() || field.IsForceVisible() )
+                        && !local_background )
                 {
                     PlotLocalPowerIconShape( aPlotter );
                 }
@@ -4564,7 +4912,7 @@ void SCH_SYMBOL::PlotPins( PLOTTER* aPlotter, bool aDnp ) const
         TRANSFORM            savedTransform = renderSettings->m_Transform;
         renderSettings->m_Transform = GetTransform();
 
-        std::vector<const SCH_PIN*> libPins = effectiveSym->GetGraphicalPins( GetUnit(), GetBodyStyle() );
+        std::vector<SCH_PIN*> libPins = effectiveSym->GetGraphicalPins( GetUnit(), GetBodyStyle() );
 
         // Copy the source to stay const
         LIB_SYMBOL            tempSymbol( *effectiveSym );
@@ -4649,10 +4997,10 @@ bool SCH_SYMBOL::IsPointClickableAnchor( const VECTOR2I& aPos ) const
         int pin_unit = pin->GetLibPin() ? pin->GetLibPin()->GetUnit() : GetUnit();
         int pin_bodyStyle = pin->GetLibPin() ? pin->GetLibPin()->GetBodyStyle() : GetBodyStyle();
 
-        if( pin_unit > 0 && pin_unit != GetUnit() )
+        if( pin_unit != ALL_UNITS && pin_unit != GetUnit() )
             continue;
 
-        if( pin_bodyStyle > 0 && pin_bodyStyle != GetBodyStyle() )
+        if( pin_bodyStyle != ALL_BODY_STYLES && pin_bodyStyle != GetBodyStyle() )
             continue;
 
         if( pin->IsPointClickableAnchor( aPos ) )
@@ -4717,6 +5065,18 @@ bool SCH_SYMBOL::IsGlobalPower() const
 }
 
 
+void SCH_SYMBOL::SetLocalPowerProp( bool aLocal )
+{
+    if( !m_part || !m_part->IsPower() )
+        return;
+
+    if( aLocal )
+        m_part->SetLocalPower();
+    else
+        m_part->SetGlobalPower();
+}
+
+
 bool SCH_SYMBOL::IsPower() const
 {
     return IsLocalPower() || IsGlobalPower();
@@ -4731,21 +5091,25 @@ bool SCH_SYMBOL::IsNormal() const
 }
 
 
-std::unordered_set<wxString> SCH_SYMBOL::GetComponentClassNames( const SCH_SHEET_PATH* aPath ) const
+std::unordered_set<wxString> SCH_SYMBOL::GetComponentClassNames( const SCH_SHEET_PATH* aPath,
+                                                                 const wxString& aVariantName ) const
 {
     std::unordered_set<wxString> componentClass;
 
-    auto getComponentClassFields = [&]( const std::vector<SCH_FIELD>& fields )
-    {
-        for( const SCH_FIELD& field : fields )
-        {
-            if( field.GetUntranslatedName() == wxT( "Component Class" ) )
+    auto getComponentClassFields =
+            [&]( const std::vector<SCH_FIELD>& fields )
             {
-                if( field.GetShownText( aPath, INTERNAL ) != wxEmptyString )
-                    componentClass.insert( field.GetShownText( aPath, INTERNAL ) );
-            }
-        }
-    };
+                for( const SCH_FIELD& field : fields )
+                {
+                    if( field.GetUntranslatedName() == wxT( "Component Class" ) )
+                    {
+                        const wxString classname = field.GetShownText( aPath, INTERNAL, aVariantName );
+
+                        if( classname != wxEmptyString )
+                            componentClass.insert( classname );
+                    }
+                }
+            };
 
     // First get component classes set on the symbol itself
     getComponentClassFields( m_fields );
@@ -4754,9 +5118,7 @@ std::unordered_set<wxString> SCH_SYMBOL::GetComponentClassNames( const SCH_SHEET
     for( const SCH_RULE_AREA* ruleArea : m_rule_areas_cache )
     {
         for( const SCH_DIRECTIVE_LABEL* label : ruleArea->GetDirectives() )
-        {
             getComponentClassFields( label->GetFields() );
-        }
     }
 
     return componentClass;
@@ -4822,6 +5184,67 @@ LIB_SYMBOL* SCH_SYMBOL::GetVariantLibSymbol( const wxString&      aVariantName,
         return nullptr;
     }
 
+    std::unique_ptr<LIB_SYMBOL> resolved;
+
+    // The schematic's copy wins so library edits only apply through an explicit update
+    if( GetParent() && GetParent()->Type() == SCH_SCREEN_T )
+    {
+        const auto& libSymbols = static_cast<const SCH_SCREEN*>( GetParent() )->GetLibSymbols();
+
+        if( auto it = libSymbols.find( libIdStr ); it != libSymbols.end() && it->second )
+            resolved = it->second->Flatten();
+    }
+
+    if( !resolved )
+    {
+        if( !Schematic() )
+            return nullptr;
+
+        resolved = LoadAlternateFromLibrary( libId );
+    }
+
+    if( !resolved )
+    {
+        m_variantSymbolCache[libIdStr] = nullptr;
+        return nullptr;
+    }
+
+    std::unique_ptr<LIB_SYMBOL>& cached = m_variantSymbolCache[libIdStr];
+
+    cached = std::move( resolved );
+
+    if( m_part && !ValidateVariantSymbolCompatibility( *m_part, *cached ).empty() )
+    {
+        cached.reset();
+        return nullptr;
+    }
+
+    return cached.get();
+}
+
+
+std::vector<LIB_ID> SCH_SYMBOL::GetVariantSymbolOverrides() const
+{
+    std::vector<LIB_ID> overrides;
+
+    for( const SCH_SYMBOL_INSTANCE& instance : GetInstances() )
+    {
+        for( const auto& [name, variant] : instance.m_Variants )
+        {
+            if( variant.m_SymbolOverride
+                && std::find( overrides.begin(), overrides.end(), *variant.m_SymbolOverride ) == overrides.end() )
+            {
+                overrides.push_back( *variant.m_SymbolOverride );
+            }
+        }
+    }
+
+    return overrides;
+}
+
+
+std::unique_ptr<LIB_SYMBOL> SCH_SYMBOL::LoadAlternateFromLibrary( const LIB_ID& aLibId ) const
+{
     SCHEMATIC* schematic = Schematic();
 
     if( !schematic )
@@ -4834,26 +5257,18 @@ LIB_SYMBOL* SCH_SYMBOL::GetVariantLibSymbol( const wxString&      aVariantName,
 
     try
     {
-        if( LIB_SYMBOL* libSymbol = adapter->LoadSymbol( libId ) )
-        {
-            std::unique_ptr<LIB_SYMBOL>& cached = m_variantSymbolCache[libIdStr];
+        const wxString nickname = aLibId.GetLibNickname().wx_str();
 
-            cached = libSymbol->Flatten();
+        if( adapter->GetRow( nickname ) && !adapter->HasLibrary( nickname ) )
+            adapter->LoadOne( nickname );
 
-            if( m_part && !ValidateVariantSymbolCompatibility( *m_part, *cached ).empty() )
-            {
-                cached.reset();
-                return nullptr;
-            }
-
-            return cached.get();
-        }
+        if( LIB_SYMBOL* libSymbol = adapter->LoadSymbol( aLibId ) )
+            return libSymbol->Flatten();
     }
     catch( const IO_ERROR& )
     {
     }
 
-    m_variantSymbolCache[libIdStr] = nullptr;
     return nullptr;
 }
 
@@ -4877,8 +5292,7 @@ const LIB_SYMBOL* SCH_SYMBOL::GetEffectiveLibSymbol( const SCH_SHEET_PATH* aPath
 }
 
 
-std::vector<SCH_PIN*> SCH_SYMBOL::MapLibPins( const std::vector<const SCH_PIN*>& aLibPins,
-                                              bool aByNumber ) const
+std::vector<SCH_PIN*> SCH_SYMBOL::MapLibPins( const std::vector<SCH_PIN*>& aLibPins, bool aByNumber ) const
 {
     std::vector<SCH_PIN*> mapped;
 
@@ -4894,8 +5308,8 @@ std::vector<SCH_PIN*> SCH_SYMBOL::MapLibPins( const std::vector<const SCH_PIN*>&
             return mapped;
         }
 
-        std::vector<const SCH_PIN*> basePins = baseSymbol->GetGraphicalPins( GetUnit(), GetBodyStyle() );
-        std::vector<bool>           matched( basePins.size(), false );
+        std::vector<SCH_PIN*> basePins = baseSymbol->GetGraphicalPins( GetUnit(), GetBodyStyle() );
+        std::vector<bool>     matched( basePins.size(), false );
 
         for( const SCH_PIN* alternatePin : aLibPins )
         {
@@ -5234,7 +5648,35 @@ static struct SCH_SYMBOL_DESC
 
         propMgr.AddProperty( new PROPERTY<SCH_SYMBOL, wxString>( _HKI( "Reference" ),
                     &SCH_SYMBOL::SetRefProp, &SCH_SYMBOL::GetRefProp ),
-                    groupFields );
+                    groupFields )
+                .SetValidator( []( const wxAny&& aValue, EDA_ITEM* aItem ) -> VALIDATOR_RESULT
+                               {
+                                   SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( aItem );
+                                   wxString    value;
+                                   wxString    base;
+
+                                   if( !symbol || !symbol->Schematic() || !aValue.GetAs( &value ) )
+                                       return {};
+
+                                   wxString msg = symbol->BaseRefFromUser( symbol->Schematic()->CurrentSheet(),
+                                                                           value, base );
+
+                                   if( msg.IsEmpty() )
+                                       return {};
+
+                                   return std::make_unique<VALIDATION_ERROR_MSG>( msg );
+                               } );
+        propMgr.AddProperty( new PROPERTY<SCH_SYMBOL, wxString>( _HKI( "Composed Reference" ),
+                    NO_SETTER( SCH_SYMBOL, wxString ), &SCH_SYMBOL::GetCurrentSheetRef ),
+                    groupFields )
+                .SetAvailableFunc( []( INSPECTABLE* aObject )
+                                   {
+                                       SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( aObject );
+
+                                       return symbol && symbol->Schematic()
+                                              && !symbol->Schematic()->GetRefSuffix(
+                                                          symbol->Schematic()->CurrentSheet() ).IsEmpty();
+                                   } );
         propMgr.AddProperty( new PROPERTY<SCH_SYMBOL, wxString>( _HKI( "Value" ),
                     &SCH_SYMBOL::SetValueProp, &SCH_SYMBOL::GetValueProp ),
                     groupFields );
@@ -5298,6 +5740,17 @@ static struct SCH_SYMBOL_DESC
                             }
 
                             return choices;
+                        } );
+
+        propMgr.AddProperty( new PROPERTY<SCH_SYMBOL, bool>( _HKI( "Local Power" ), &SCH_SYMBOL::SetLocalPowerProp,
+                                                             &SCH_SYMBOL::IsLocalPower ) )
+                .SetAvailableFunc(
+                        []( INSPECTABLE* aItem ) -> bool
+                        {
+                            if( SCH_SYMBOL* symbol = dynamic_cast<SCH_SYMBOL*>( aItem ) )
+                                return symbol->IsPower();
+
+                            return false;
                         } );
 
         const wxString groupAttributes = _HKI( "Attributes" );

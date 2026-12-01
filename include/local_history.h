@@ -37,6 +37,14 @@
 #include <wx/window.h>
 
 class PROGRESS_REPORTER;
+class PROJECT;
+
+enum class SNAPSHOT_COMMIT_RESULT
+{
+    Error,
+    NoChanges,
+    Committed
+};
 
 
 /**
@@ -52,6 +60,7 @@ struct KICOMMON_API HISTORY_FILE_DATA
     wxString    sourcePath;     ///< For file-copy savers (small files like .kicad_pro)
     bool        prettify = false;
     KICAD_FORMAT::FORMAT_MODE formatMode = KICAD_FORMAT::FORMAT_MODE::NORMAL;
+    bool        removed = false; ///< The file no longer exists and leaves the snapshot
 };
 
 struct KICOMMON_API LOCAL_HISTORY_SNAPSHOT_INFO
@@ -102,6 +111,10 @@ public:
             const std::function<void( const wxString&, std::vector<HISTORY_FILE_DATA>& )>& aSaver,
             const std::weak_ptr<void>& aLifetime = {} );
 
+    /** Register \a aProject's own files (project, rules and library tables) for history snapshots.
+     *  Every editor may call this; the project is registered once. */
+    void RegisterProjectSaver( PROJECT* aProject );
+
     /** Unregister a previously registered saver callback.
      *  @param aSaverObject The object pointer that was used to register the saver */
     void UnregisterSaver( const void* aSaverObject );
@@ -141,6 +154,15 @@ public:
      */
     std::vector<std::pair<wxString, wxString>> FindStaleAutosaveFiles( const wxString&              aProjectPath,
                                                                        const std::vector<wxString>& aExtensions ) const;
+
+    /**
+     * Resolve the autosaves a document load must offer for recovery.  A revert discards the
+     * edits the autosaves hold, so the autosaves of @p aExtensions are removed and nothing is
+     * returned; any other load returns FindStaleAutosaveFiles().
+     */
+    std::vector<std::pair<wxString, wxString>> ResolveAutosavesForLoad( const wxString&              aProjectPath,
+                                                                        const std::vector<wxString>& aExtensions,
+                                                                        bool                         aReverting ) const;
 
     /**
      * Enumerate every (autosave, source) pair found under @p aAutosaveRoot for the project
@@ -234,12 +256,28 @@ public:
      *  autosave can't leave the close path with a stale view of HEAD. */
     void WaitForPendingSave();
 
+    /** True while a background compaction started by autosave is still running. */
+    bool IsCompacting() const;
+
+    /** Run EnforceSizeLimit without a reporter on a background thread, after any running
+     *  compaction.  Compaction only packs, so it never trims history down to the limit. */
+    void EnforceSizeLimitInBackground( const wxString& aProjectPath, size_t aMaxBytes );
+
 private:
     std::vector<LOCAL_HISTORY_SNAPSHOT_INFO> LoadSnapshots( const wxString& aProjectPath );
 
+    /** EnforceSizeLimit with the history directory already resolved, so it can run off the UI thread. */
+    bool enforceSizeLimit( const wxString& aProjectPath, const wxString& aHistoryPath, size_t aMaxBytes,
+                           PROGRESS_REPORTER* aReporter );
+
     /** Execute file writes and git commit on a background thread. */
-    bool commitInBackground( const wxString& aProjectPath, const wxString& aTitle,
-                             const std::vector<HISTORY_FILE_DATA>& aFileData, bool aIsManualSave );
+    SNAPSHOT_COMMIT_RESULT commitInBackground( const wxString& aProjectPath, const wxString& aTitle,
+                                               const std::vector<HISTORY_FILE_DATA>& aFileData,
+                                               bool aIsManualSave );
+
+    /** Start packing loose history objects on a background thread once they exceed @p aLooseLimit
+     *  bytes, so the close-time size check rarely finds anything to do. */
+    void scheduleCompaction( const wxString& aProjectPath, size_t aLooseLimit );
 
     /** Drop tracked savers whose owning document has been freed, before any saver runs. */
     void pruneExpiredSavers();
@@ -259,5 +297,8 @@ private:
 
     std::atomic<bool> m_saveInProgress{ false };
     std::future<bool> m_pendingFuture;
+
+    std::atomic<bool> m_cancelCompaction{ false };
+    std::future<void> m_compactFuture;
 };
 

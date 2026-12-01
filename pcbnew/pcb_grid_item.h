@@ -25,11 +25,10 @@
 #define PCB_GRIDITEM_H
 
 #include <board_item.h>
+#include <gal/color4d.h>
+#include <geometry/eda_angle.h>
 #include <geometry/grid_geometry.h>
-
-
-class EDA_ANGLE;
-class SHAPE_LINE_CHAIN;
+#include <geometry/shape_line_chain.h>
 
 
 enum class PCB_GRID_TYPE
@@ -78,9 +77,9 @@ public:
     void     SetPosition( const VECTOR2I& aPos ) override { m_pos = aPos; }
     VECTOR2I GetPosition() const override { return m_pos; }
 
-    EDA_ANGLE GetOrientation() const { return m_orientation; }
+    EDA_ANGLE GetOrientation() const { return m_orientation.GetAngle(); }
     void      SetOrientation( const EDA_ANGLE& aAngle ) { m_orientation = aAngle; }
-    double    GetOrientationDegrees() const { return m_orientation.AsDegrees(); }
+    double    GetOrientationDegrees() const { return m_orientation.GetAngle().AsDegrees(); }
     void      SetOrientationDegrees( double aDeg ) { m_orientation = EDA_ANGLE( aDeg, DEGREES_T ); }
 
     /**
@@ -162,7 +161,7 @@ public:
      */
     GRID_GEOMETRY AsGridGeometry() const;
 
-    double GetCoverageArea() const { return AsGridGeometry().Area(); }
+    double GetCoverageArea( int aTextMargin ) const override { return AsGridGeometry().Area(); }
 
     /**
      * @return true if aPos is within aTolerance of this grid's coverage region.
@@ -185,6 +184,9 @@ public:
 
     void Rotate( const VECTOR2I& aRotCentre, const EDA_ANGLE& aAngle ) override;
     void Flip( const VECTOR2I& aCentre, FLIP_DIRECTION aFlipDirection ) override;
+
+    void Mirror( const VECTOR2I& aCentre, FLIP_DIRECTION aFlipDirection ) override;
+    void Mirror( const SEG& aAxis ) override;
 
     bool HitTest( const VECTOR2I& aPosition, int aAccuracy = 0 ) const override;
     bool HitTest( const BOX2I& aRect, bool aContained, int aAccuracy = 0 ) const override;
@@ -226,11 +228,13 @@ private:
     VECTOR2I         m_pos;
     VECTOR2I         m_extent;  // cartesian half (x, y); polar (rMax, unused)
     VECTOR2I         m_spacing; // cartesian (dx, dy);    polar (dr,   unused)
-    EDA_ANGLE        m_orientation;
+
+    EDA_ORIENTATION  m_orientation;
+
     EDA_ANGLE        m_phiExtent;  // polar only
     EDA_ANGLE        m_phiSpacing; // polar only
 
-    COLOR4D          m_color;
+    KIGFX::COLOR4D   m_color;
     unsigned         m_priority = 1;     ///< Higher wins in overlap resolution; 0 reserved for global grid.
     unsigned         m_tickInterval = 0; ///< 0 = no major ticks; N = every Nth line is major.
     PCB_GRID_AFFECTS m_affects;

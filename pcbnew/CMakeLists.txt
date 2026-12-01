@@ -70,6 +70,8 @@ set( PCBNEW_DIALOGS
     dialogs/dialog_footprint_properties_base.cpp
     dialogs/dialog_footprint_properties_fp_editor.cpp
     dialogs/dialog_footprint_properties_fp_editor_base.cpp
+    dialogs/dialog_footprint_users.cpp
+    dialogs/dialog_footprint_users_base.cpp
     dialogs/dialog_enum_pads.cpp
     dialogs/dialog_enum_pads_base.cpp
     dialogs/dialog_exchange_footprints.cpp
@@ -78,6 +80,8 @@ set( PCBNEW_DIALOGS
     dialogs/dialog_export_2581_base.cpp
     dialogs/dialog_export_2581_bom.cpp
     dialogs/dialog_export_2581_bom_base.cpp
+    dialogs/panel_fab_export_content.cpp
+    dialogs/panel_fab_export_content_base.cpp
     dialogs/dialog_export_idf.cpp
     dialogs/dialog_export_idf_base.cpp
     dialogs/dialog_export_step.cpp
@@ -159,12 +163,14 @@ set( PCBNEW_DIALOGS
     dialogs/dialog_render_job.cpp
     dialogs/dialog_swap_layers.cpp
     dialogs/dialog_swap_layers_base.cpp
-    dialogs/dialog_drill_chart_properties.cpp
+    dialogs/dialog_generated_table_properties.cpp
+    dialogs/dialog_generated_table_properties_base.cpp
     dialogs/dialog_drill_groups.cpp
     dialogs/dialog_drill_groups_base.cpp
+    dialogs/panel_drill_chart_options.cpp
+    dialogs/panel_drill_chart_options_base.cpp
     dialogs/panel_setup_drill_chart.cpp
     dialogs/panel_setup_drill_chart_base.cpp
-    dialogs/dialog_drill_chart_properties_base.cpp
     dialogs/dialog_table_properties.cpp
     dialogs/dialog_table_properties_base.cpp
     dialogs/dialog_tablecell_properties.cpp
@@ -215,12 +221,17 @@ set( PCBNEW_DIALOGS
     dialogs/panel_pcbnew_color_settings.cpp
     dialogs/panel_pcbnew_display_origin.cpp
     dialogs/panel_pcbnew_display_origin_base.cpp
+    dialogs/panel_project_defaults.cpp
+    dialogs/panel_project_defaults_base.cpp
     dialogs/panel_rule_area_properties_keepout_base.cpp
     dialogs/panel_rule_area_properties_placement_base.cpp
     dialogs/panel_assign_component_classes.cpp
     dialogs/panel_assign_component_classes_base.cpp
     dialogs/panel_setup_constraints.cpp
     dialogs/panel_setup_constraints_base.cpp
+    dialogs/panel_setup_constraint_rules.cpp
+    dialogs/constraint_rules_list.cpp
+    dialogs/constraint_rules_list_base.cpp
     dialogs/panel_setup_defaults.cpp
     dialogs/panel_setup_defaults_base.cpp
     dialogs/panel_setup_dimensions.cpp
@@ -296,8 +307,6 @@ set( PCBNEW_EXPORTERS
     exporters/u3d/context_manager.cpp
     exporters/u3d/data_block.cpp
     exporters/u3d/writer.cpp
-    exporters/export_ipc2581.cpp
-    exporters/export_odbpp.cpp
     exporters/exporter_vrml.cpp
     exporters/place_file_exporter.cpp
     exporters/gendrill_excellon_writer.cpp
@@ -341,6 +350,7 @@ set( PCBNEW_DRC_SRCS
     drc/drc_test_provider_hole_to_hole.cpp
     drc/drc_test_provider_hole_size.cpp
     drc/drc_test_provider_library_parity.cpp
+    drc/drc_test_provider_line_width.cpp
     drc/drc_test_provider_schematic_parity.cpp
     drc/drc_test_provider_misc.cpp
     drc/drc_test_provider_net_chain_tuning_profiles.cpp
@@ -363,7 +373,7 @@ set( PCBNEW_DRC_SRCS
     drc/rule_editor/drc_re_panel_matcher.cpp
     drc/rule_editor/drc_re_rule_loader.cpp
     drc/rule_editor/drc_re_rule_saver.cpp
-    drc/rule_editor/dialog_drc_rule_editor.cpp
+    drc/rule_editor/drc_rule_document.cpp
     drc/rule_editor/panel_drc_rule_editor_base.cpp
     drc/rule_editor/panel_drc_rule_editor.cpp
     drc/rule_editor/drc_re_bitmap_overlay_panel.cpp
@@ -383,8 +393,6 @@ set( PCBNEW_DRC_SRCS
     drc/rule_editor/drc_re_condition_row_panel.cpp
     drc/rule_editor/drc_re_condition_group_panel.cpp
     drc/rule_editor/drc_re_custom_rule_panel.cpp
-    drc/rule_editor/panel_drc_group_header_base.cpp
-    drc/rule_editor/panel_drc_group_header.cpp
     drc/rule_editor/drc_re_validator_checkbox_list.cpp
     drc/rule_editor/drc_re_validator_combo_ctrl.cpp
     drc/rule_editor/drc_re_validator_min_max_ctrl.cpp
@@ -432,11 +440,13 @@ set( PCBNEW_CLASS_SRCS
     board_statistics.cpp
     board_statistics_report.cpp
     board_tables/board_characteristics_table.cpp
-    board_tables/board_stackup_table.cpp
     build_BOM_from_board.cpp
     cleanup_item.cpp
     convert_shape_list_to_polygon.cpp
     cross-probing.cpp
+    downgrade/board_downgrade.cpp
+    pcb_io/kicad_sexpr/writers/pcb_writer_v9.cpp
+    pcb_io/kicad_sexpr/writers/pcb_writer_v10.cpp
     edit_track_width.cpp
     files.cpp
     footprint_info_impl.cpp
@@ -456,6 +466,9 @@ set( PCBNEW_CLASS_SRCS
     graphics_cleaner.cpp
     grid_layer_box_helpers.cpp
     grid_layer_box_helpers.h
+    import_design_rules.cpp
+    import_local_footprint_libs.cpp
+    import_net_reconciler.cpp
     initpcb.cpp
     layer_pairs.cpp
     load_select_footprint.cpp
@@ -475,6 +488,7 @@ set( PCBNEW_CLASS_SRCS
     pcbplot.cpp
     plot_board_layers.cpp
     plot_brditems_plotter.cpp
+    ref_suffix_split.cpp
     specctra_import_export/specctra.cpp
     specctra_import_export/specctra_export.cpp
     specctra_import_export/specctra_import.cpp
@@ -484,6 +498,7 @@ set( PCBNEW_CLASS_SRCS
     toolbars_footprint_wizard.cpp
     toolbars_pcb_editor.cpp
     tracks_cleaner.cpp
+    undo_group_state.cpp
     undo_redo.cpp
     zone_filler.cpp
     zone_settings_bag.cpp
@@ -494,6 +509,7 @@ set( PCBNEW_CLASS_SRCS
     api/api_handler_footprint.cpp
     api/api_handler_footprint_library.cpp
     api/api_handler_pcb.cpp
+    api/api_handler_pcb_tasks.cpp
     api/api_undo_pcb.cpp
     api/footprint_context.cpp
     api/headless_pcb_context.cpp
@@ -501,6 +517,11 @@ set( PCBNEW_CLASS_SRCS
     api/pcb_context.cpp
 
     tools/array_tool.cpp
+    tools/block_drag_capability.cpp
+    tools/block_drag_dependents.cpp
+    tools/block_drag_displacement.cpp
+    tools/block_drag_pick.cpp
+    tools/block_drag_validation.cpp
     tools/board_editor_control.cpp
     tools/board_inspection_tool.cpp
     tools/board_reannotate_tool.cpp
@@ -527,6 +548,7 @@ set( PCBNEW_CLASS_SRCS
     tools/pcb_control.cpp
     tools/pcb_design_block_control.cpp
     tools/pcb_group_tool.cpp
+    tools/pcb_handle_key.cpp
     tools/pcb_picker_tool.cpp
     tools/pcb_selection.cpp
     tools/pcb_selection_conditions.cpp
@@ -542,7 +564,6 @@ set( PCBNEW_CLASS_SRCS
     tools/generator_tool.cpp
     tools/generator_tool_pns_proxy.cpp
     tools/multichannel_tool.cpp
-    tools/drc_rule_editor_tool.cpp
 
     footprint_preview_panel.cpp
     footprint_tree_pane.cpp
@@ -564,6 +585,8 @@ set( PCBNEW_CLASS_SRCS
     widgets/net_inspector_panel.cpp
     widgets/pcb_net_inspector_panel.cpp
     widgets/vertex_editor_pane.cpp
+    widgets/via_cross_section_geometry.cpp
+    widgets/via_cross_section_preview.cpp
 
     component_classes/component_class.cpp
     component_classes/component_class_cache_proxy.cpp
@@ -587,7 +610,6 @@ set( PCBNEW_DIFF_MERGE_SRCS
 set( PCBNEW_SRCS
     ${PCBNEW_MICROWAVE_SRCS}
     ${PCBNEW_CLASS_SRCS}
-    ${PCBNEW_DIALOGS}
     ${PCBNEW_GIT_SRCS}
     ${PCBNEW_DIFF_MERGE_SRCS}
     )
@@ -791,6 +813,10 @@ if( KICAD_HEADLESS_API )
 
     list( APPEND PCBNEW_SRCS ${PCBNEW_HEADLESS_KEEP} )
 
+    # 3d-viewer is not built headless, but the IDF exporter outlines extruded 3D bodies with
+    # GetExtrusionOutline(), which is footprint geometry only.
+    list( APPEND PCBNEW_SRCS ${CMAKE_SOURCE_DIR}/3d-viewer/3d_rendering/3d_placeholder_utils.cpp )
+
     # The KIFACE itself.  In the dynamic build pcbnew.cpp is compiled separately into
     # the .kiface module; here it joins the object set, with its GUI half compiled out
     # by the KICAD_HEADLESS_API guards inside it.  The Kiface/KIFACE_GETTER renaming
@@ -912,9 +938,11 @@ add_subdirectory( pcb_io/odbpp )
 add_subdirectory( pcb_io/pads )
 add_subdirectory( pcb_io/sprint_layout )
 add_subdirectory( pcb_io/diptrace )
+add_subdirectory( pcb_io/easypc )
 add_subdirectory( pcb_io/autotrax )
+add_subdirectory( pcb_io/target3001 )
 
-set( PCBNEW_IO_LIBRARIES pcad2kicadpcb allegro2pcbnew altium2pcbnew cadstar2pcbnew easyeda easyedapro fabmaster ipc2581 odbpp pads2pcbnew sprint_layout2pcbnew diptrace2pcbnew autotrax2pcbnew CACHE INTERNAL "")
+set( PCBNEW_IO_LIBRARIES pcad2kicadpcb allegro2pcbnew altium2pcbnew cadstar2pcbnew easyeda easyedapro fabmaster ipc2581 odbpp pads2pcbnew sprint_layout2pcbnew diptrace2pcbnew easypc2pcbnew autotrax2pcbnew target30012pcbnew CACHE INTERNAL "")
 
 if( NOT KICAD_HEADLESS_API )
 
@@ -1032,7 +1060,6 @@ set( PCBNEW_KIFACE_LIBRARIES
     common
     gal
     core
-    idf3
     markdown_lib
     ${PCBNEW_IO_LIBRARIES}
     ${wxWidgets_LIBRARIES}

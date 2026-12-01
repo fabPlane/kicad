@@ -106,6 +106,7 @@ protected:
 
     void focusOnItem( const commands::SelectionSpec& aSpec,
                       commands::FocusOnItemResponse& aResponse ) override;
+
     /// Creates the generator tool if needed (e.g. in headless mode); returns it if available.
     GENERATOR_TOOL* ensureGeneratorTool() const;
 
@@ -145,6 +146,9 @@ private:
 
     HANDLER_RESULT<commands::GetBoundingBoxResponse> handleGetBoundingBox(
             const HANDLER_CONTEXT<commands::GetBoundingBox>& aCtx );
+
+    HANDLER_RESULT<BoardBoundingBoxResponse> handleGetBoardBoundingBox(
+            const HANDLER_CONTEXT<GetBoardBoundingBox>& aCtx );
 
     HANDLER_RESULT<PadShapeAsPolygonResponse> handleGetPadShapeAsPolygon(
             const HANDLER_CONTEXT<GetPadShapeAsPolygon>& aCtx );

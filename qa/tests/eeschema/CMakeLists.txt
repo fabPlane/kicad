@@ -70,10 +70,17 @@ set( QA_EESCHEMA_SRCS
     sch_io/geda/test_geda_sch_import.cpp
     sch_io/diptrace/test_diptrace_sch_import.cpp
     sch_io/pcad/test_pcad_sch_import.cpp
+    sch_io/easyeda/test_easyeda_sch_import.cpp
     sch_io/orcad/test_orcad_sch_import.cpp
     sch_io/cadstar/test_issue14447_arc_connection.cpp
+    sch_io/cadstar/test_issue26025_pin_renumber.cpp
+    sch_io/cadstar/test_issue26030_net_label_split.cpp
+    sch_io/cadstar/test_issue26031_wire_over_pin.cpp
+    sch_io/kicad_sexpr/test_sch_io_kicad_sexpr_leak_cache.cpp
 
+    erc/test_erc_annotation.cpp
     erc/test_erc_empty_label.cpp
+    erc/test_erc_empty_power_value.cpp
     erc/test_erc_four_way.cpp
 	erc/test_erc_label_not_connected.cpp
 	erc/test_erc_multiple_pin_to_pin.cpp
@@ -160,12 +167,15 @@ set( QA_EESCHEMA_SRCS
     test_issue24290_local_labels_across_top_sheets.cpp
     test_issue24217_cli_variant_export.cpp
     test_issue24409_cli_hierarchical_instances.cpp
+    test_issue25978_operating_point_voltages.cpp
     test_issue24760_plot_page_numbers.cpp
     test_issue24858_variant_persistence.cpp
     test_issue24915_job_variant_fields.cpp
     test_issue24943_variant_unit_sync.cpp
     test_issue25119_bom_netlist_variant.cpp
     test_issue25198_multi_top_level_plot.cpp
+    test_job_export_sch_plot_path.cpp
+    test_issue25869_variant_lib_symbols.cpp
     test_issue24961_group_promotion.cpp
     test_issue24663_sheet_dnp_fields.cpp
     test_issue25112_shared_sheet_field_scope.cpp
@@ -188,11 +198,14 @@ set( QA_EESCHEMA_SRCS
     http_lib_fake_server.cpp
     test_issue24403_directive_label_i18n.cpp
     test_issue24606_derived_symbol_fields.cpp
+    test_issue25606_derived_symbol_footprint.cpp
+    test_issue25900_delete_base_symbol.cpp
     test_issue23687_sim_value_field.cpp
     test_issue9673_bus_alias_highlighting.cpp
     test_nc_pin_connectivity.cpp
     test_crossing_label.cpp
     test_eagle_plugin.cpp
+    test_link_imported_footprints.cpp
     test_sch_footprint_field_reconciler.cpp
     test_symbol_import_reconciler.cpp
     test_easyedapro_v3_import.cpp
@@ -201,6 +214,7 @@ set( QA_EESCHEMA_SRCS
     test_junction_helpers.cpp
     test_junction_place.cpp
     test_issue18346_junction_fixup.cpp
+    test_issue25583_equidistant_pins.cpp
     test_bus_alias_whitespace.cpp
     test_bus_entry_concurrency.cpp
     test_bus_net_name_determinism.cpp
@@ -213,9 +227,12 @@ set( QA_EESCHEMA_SRCS
     test_lib_part.cpp
     test_issue23743_sync_derived_fields.cpp
     test_ee_grid_helper.cpp
+    test_ee_snap_pipeline.cpp
     test_netlist_exporter_kicad.cpp
     test_issue24330_netlist_pin_truncation.cpp
     test_ee_item.cpp
+    test_sch_downgrade.cpp
+    test_sch_downgrade_oracle.cpp
     test_incremental_netlister.cpp
     test_legacy_power_symbols.cpp
     test_history_autosave_legacy.cpp
@@ -258,6 +275,7 @@ set( QA_EESCHEMA_SRCS
     test_sch_ellipse_roundtrip.cpp
     test_project_name_instances.cpp
     test_legacy_load.cpp
+    test_outdated_symbols.cpp
     test_symbol_library_adapter.cpp
     test_symbol_library_manager.cpp
     test_symbol_editor_tabs.cpp
@@ -274,6 +292,7 @@ set( QA_EESCHEMA_SRCS
     test_netlist_exporter_xml_chain_gating.cpp
     test_netlist_exporter_xml_stacked.cpp
     test_netlist_exporter_xml_terminal_pins.cpp
+    test_netlist_exporter_xml_unit_fields.cpp
     test_netlist_exporter_xml_nested_groups.cpp
     test_resolve_drivers.cpp
     test_hierarchy_driver_ranking.cpp
@@ -288,6 +307,8 @@ set( QA_EESCHEMA_SRCS
     test_autoplace_fields.cpp
     test_field_case_conflicts.cpp
     test_variant_symbol_compatibility.cpp
+    test_ref_suffix.cpp
+    test_sheet_suffix_properties.cpp
     test_variant_field_resolution.cpp
     test_sch_dynamic_properties.cpp
 

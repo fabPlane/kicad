@@ -33,8 +33,7 @@
 /* Generate CADSTAR net list. */
 static wxString StartLine( wxT( "." ) );
 
-bool NETLIST_EXPORTER_CADSTAR::writeNetlist( const wxString& aOutFileName,
-                                             unsigned /* aNetlistOptions */,
+bool NETLIST_EXPORTER_CADSTAR::writeNetlist( const wxString& aOutFileName, unsigned /* aNetlistOptions */,
                                              REPORTER& aReporter )
 {
     int ret = 0;
@@ -64,6 +63,8 @@ bool NETLIST_EXPORTER_CADSTAR::writeNetlist( const wxString& aOutFileName,
         // Create netlist footprints section
         m_referencesAlreadyFound.Clear();
 
+        const EXPORT_EXCLUSION excluded = boardExclusion();
+
         for( const SCH_SHEET_PATH& sheet : m_exportSheets )
         {
             // The rtree returns items in a non-deterministic order (platform-dependent)
@@ -74,25 +75,23 @@ bool NETLIST_EXPORTER_CADSTAR::writeNetlist( const wxString& aOutFileName,
             for( EDA_ITEM* item : sheet.LastScreen()->Items().OfType( SCH_SYMBOL_T ) )
                 sheetItems.push_back( item );
 
-            auto pred = []( const EDA_ITEM* item1, const EDA_ITEM* item2 )
-            {
-                return item1->m_Uuid < item2->m_Uuid;
-            };
+            auto pred =
+                    []( const EDA_ITEM* item1, const EDA_ITEM* item2 )
+                    {
+                        return item1->m_Uuid < item2->m_Uuid;
+                    };
 
             std::sort( sheetItems.begin(), sheetItems.end(), pred );
 
             // Process symbol attributes
             for( EDA_ITEM* item : sheetItems )
             {
-                symbol = findNextSymbol( item, sheet );
+                symbol = findNextSymbol( item, sheet, excluded );
 
                 if( !symbol )
                     continue;
 
-                if( symbol->GetExcludedFromBoard() )
-                    continue;
-
-                footprint = symbol->GetFootprintFieldText( &sheet, RESOLVED );
+                footprint = symbol->GetFootprintFieldText( &sheet, RESOLVED, m_exportVariant );
 
                 if( footprint.IsEmpty() )
                     footprint = "$noname";
@@ -101,7 +100,7 @@ bool NETLIST_EXPORTER_CADSTAR::writeNetlist( const wxString& aOutFileName,
                 fmt::print( f, "{}     ", TO_UTF8( StartCmpDesc ) );
                 fmt::print( f, "{}", TO_UTF8( msg ) );
 
-                msg = symbol->GetValue( &sheet, RESOLVED );
+                msg = symbol->GetValue( &sheet, RESOLVED, m_exportVariant );
                 msg.Replace( wxT( " " ), wxT( "_" ) );
                 fmt::print( f, "     \"{}\"", TO_UTF8( msg ) );
                 fmt::print( f, "     \"{}\"", TO_UTF8( footprint ) );
@@ -127,7 +126,8 @@ bool NETLIST_EXPORTER_CADSTAR::writeNetlist( const wxString& aOutFileName,
     }
     catch( const fmt::format_error& e )
     {
-        aReporter.Report( wxString::Format( _( "Formatting error writing netlist: %s" ), e.what() ), RPT_SEVERITY_ERROR );
+        aReporter.Report( wxString::Format( _( "Formatting error writing netlist: %s" ), e.what() ),
+                          RPT_SEVERITY_ERROR );
         ret = -1;
     }
 
@@ -152,34 +152,8 @@ bool NETLIST_EXPORTER_CADSTAR::writeListOfNets( FILE* f )
         for( const EXPORT_NET& net : m_exportNets )
             all_nets.emplace_back( wxString::Format( "\"%s\"", net.name ), net.pins );
 
-        for( auto& [netName, sorted_items] : all_nets )
-        {
-            // Intra-net ordering: Ref des, then pin name
-            std::sort( sorted_items.begin(), sorted_items.end(),
-                    []( const std::pair<SCH_PIN*, SCH_SHEET_PATH>& a, const std::pair<SCH_PIN*, SCH_SHEET_PATH>& b )
-                    {
-                        wxString ref_a = a.first->GetParentSymbol()->GetRef( &a.second );
-                        wxString ref_b = b.first->GetParentSymbol()->GetRef( &b.second );
-
-                        if( ref_a == ref_b )
-                            return a.first->GetShownNumber() < b.first->GetShownNumber();
-
-                        return ref_a < ref_b;
-                    } );
-
-            // Some duplicates can exist, for example on multi-unit parts with duplicated
-            // pins across units.  If the user connects the pins on each unit, they will
-            // appear on separate subgraphs.  Remove those here:
-            sorted_items.erase( std::unique( sorted_items.begin(), sorted_items.end(),
-                    []( const std::pair<SCH_PIN*, SCH_SHEET_PATH>& a, const std::pair<SCH_PIN*, SCH_SHEET_PATH>& b )
-                    {
-                        wxString ref_a = a.first->GetParentSymbol()->GetRef( &a.second );
-                        wxString ref_b = b.first->GetParentSymbol()->GetRef( &b.second );
-
-                        return ref_a == ref_b && a.first->GetShownNumber() == b.first->GetShownNumber();
-                    } ),
-                    sorted_items.end() );
-        }
+        for( auto& net : all_nets )
+            prepareBoardNetNodes( net.second );
 
         // Inter-net ordering by net name
         std::sort( all_nets.begin(), all_nets.end(),

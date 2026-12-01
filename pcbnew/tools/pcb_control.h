@@ -24,6 +24,7 @@
 #define PCB_CONTROL_H
 
 #include <pcb_io/pcb_io_mgr.h>
+#include <functional>
 #include <memory>
 #include <tools/pcb_tool_base.h>
 #include <status_popup.h>
@@ -35,7 +36,10 @@ namespace KIGFX {
 }
 
 class PCB_BASE_FRAME;
+class BOARD;
 class BOARD_ITEM;
+class PCB_GENERATED_TABLE;
+class BOARD_COMMIT;
 
 /**
  * Handle actions that are shared between different frames in PcbNew.
@@ -110,6 +114,14 @@ public:
     int SaveToLinkedDesignBlock( const TOOL_EVENT& aEvent );
     int AppendBoard( PCB_IO& pi, const wxString& fileName, DESIGN_BLOCK* aDesignBlock = nullptr,
                      BOARD_COMMIT* aCommit = nullptr, bool aSkipMove = false );
+
+    /**
+     * Remove every net that no connected item references, recording the removals in @p aCommit so
+     * they undo with the rest of the operation.
+     *
+     * Reverting the temporary design block append drops its items but leaves their nets behind.
+     */
+    static void PruneOrphanNets( BOARD* aBoard, BOARD_COMMIT* aCommit );
     int UpdateMessagePanel( const TOOL_EVENT& aEvent );
     int PlaceCharacteristics( const TOOL_EVENT& aEvent );
     int PlaceStackup( const TOOL_EVENT& aEvent );
@@ -132,7 +144,7 @@ public:
     int DdImportFootprint( const TOOL_EVENT& aEvent );
 
 private:
-    ///< Sets up handlers for various events.
+    /// Sets up handlers for various events.
     void setTransitions() override;
 
     /**
@@ -151,6 +163,7 @@ private:
     /**
      * Add and select or just select for move/place command a list of board items.
      *
+     * @param aCommit is the commit for undo/redo handling.
      * @param aItems is the list of items
      * @param aIsNew = true to add items to the current board, false to just select if
      *               items are already managed by the current board
@@ -158,12 +171,32 @@ private:
      *                        (if false, the top-left item's origin will be used)
      * @param aReannotateDuplicates = true to reannotate any footprints with a designator
      *                                that already exist in the board.
+     * @param aSkipMove
      */
     bool placeBoardItems( BOARD_COMMIT* aCommit, std::vector<BOARD_ITEM*>& aItems, bool aIsNew, bool aAnchorAtOrigin,
                           bool aReannotateDuplicates, bool aSkipMove );
 
     bool placeBoardItems( BOARD_COMMIT* aCommit, BOARD* aBoard, bool aAnchorAtOrigin, bool aReannotateDuplicates,
                           bool aSkipMove );
+
+    /**
+     * The active layer when \a aAvailable accepts it, otherwise the first documentation layer it
+     * does, which becomes active. UNDEFINED_LAYER, with \a aNoLayerMessage shown, when none does.
+     */
+    PCB_LAYER_ID pickDocumentationLayer( const std::function<bool( PCB_LAYER_ID )>& aAvailable,
+                                         const wxString&                            aNoLayerMessage );
+
+    /**
+     * Build a generated table on a documentation layer and hand it to the user to place.
+     *
+     * A cancelled placement is reverted, which deletes the table and leaves the refresh's
+     * pending board state uncommitted.
+     *
+     * @param aNoLayerMessage is shown when no enabled documentation layer can hold the table.
+     * @param aUndoMessage names the placement in the undo history.
+     */
+    int placeGeneratedTable( std::unique_ptr<PCB_GENERATED_TABLE> aTable, const wxString& aNoLayerMessage,
+                             const wxString& aUndoMessage );
 
 private:
     PCB_BASE_FRAME*                         m_frame;
