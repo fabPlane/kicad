@@ -54,11 +54,11 @@
 #include <tools/pcb_selection_tool.h>
 #include <tools/zone_filler_tool.h>
 #include <widgets/appearance_controls.h>
-#include <widgets/mdw_member_index.h>
 
 #include <api/common/types/base_types.pb.h>
 
 using namespace kiapi::common::commands;
+using namespace kiapi::internal;
 using types::CommandStatus;
 
 using types::DocumentType;

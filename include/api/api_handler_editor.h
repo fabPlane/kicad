@@ -22,7 +22,7 @@
 #define KICAD_API_HANDLER_EDITOR_H
 
 #include <api/api_handler.h>
-#include <api/common/commands/cross_probe_commands.pb.h>
+#include <api/internal/cross_probe_commands.pb.h>
 #include <api/common/commands/editor_commands.pb.h>
 #include <base_units.h>
 #include <commit.h>
@@ -239,8 +239,8 @@ protected:
     HANDLER_RESULT<google::protobuf::Empty> handleRefreshEditor(
             const HANDLER_CONTEXT<commands::RefreshEditor>& aCtx );
 
-    HANDLER_RESULT<commands::FocusOnItemResponse> handleFocusOnItem(
-            const HANDLER_CONTEXT<commands::FocusOnItem>& aCtx );
+    HANDLER_RESULT<kiapi::internal::FocusOnItemResponse> handleFocusOnItem(
+            const HANDLER_CONTEXT<kiapi::internal::FocusOnItem>& aCtx );
 
     HANDLER_RESULT<commands::RunActionResponse> handleRunAction( const HANDLER_CONTEXT<commands::RunAction>& aCtx );
 
@@ -277,9 +277,9 @@ protected:
      * Focus the editor window on the item described by aSpec.  Only called when a frame is
      * attached; the default does nothing and reports CPS_OK.
      */
-    virtual void focusOnItem( const commands::SelectionSpec& aSpec, commands::FocusOnItemResponse& aResponse )
+    virtual void focusOnItem( const kiapi::internal::SelectionSpec& aSpec, kiapi::internal::FocusOnItemResponse& aResponse )
     {
-        aResponse.set_status( commands::CrossProbeStatus::CPS_OK );
+        aResponse.set_status( kiapi::internal::CrossProbeStatus::CPS_OK );
     }
 
     /// @return the editor frame type that serves thisDocumentType()

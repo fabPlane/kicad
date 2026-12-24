@@ -231,8 +231,6 @@ private:
 
     kiapi::schematic::commands::ErcSeveritiesResponse ercSeverities() const;
 
-    HANDLER_RESULT<commands::CrossProbeAnnounceResponse>
-    handleCrossProbeAnnounce( const HANDLER_CONTEXT<commands::CrossProbeAnnounce>& aCtx );
     HANDLER_RESULT<kiapi::common::commands::BackAnnotationResponse>
     handleUpdateSchematicFromBoard( const HANDLER_CONTEXT<kiapi::common::commands::UpdateSchematicFromBoard>& aCtx );
 

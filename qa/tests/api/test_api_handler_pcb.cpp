@@ -61,7 +61,7 @@
 #include <api/board/board_commands.pb.h>
 #include <api/board/board_rules.pb.h>
 #include <api/board/board_tasks.pb.h>
-#include <api/common/commands/cross_probe_commands.pb.h>
+#include <api/internal/cross_probe_commands.pb.h>
 #include <api/common/commands/editor_commands.pb.h>
 #include <api/common/envelope.pb.h>
 #include <api/common/tasks.pb.h>
@@ -679,7 +679,7 @@ BOOST_AUTO_TEST_CASE( FocusOnItemHeadlessIsNoOp )
 
     API_HANDLER_PCB handler( m_context );
 
-    kiapi::common::commands::FocusOnItem command;
+    kiapi::internal::FocusOnItem command;
     command.mutable_focus_item()->mutable_footprint()->set_reference( "R1" );
 
     kiapi::common::ApiRequest request = makeRequest( command );
@@ -688,9 +688,9 @@ BOOST_AUTO_TEST_CASE( FocusOnItemHeadlessIsNoOp )
     BOOST_REQUIRE( result.has_value() );
     BOOST_CHECK_EQUAL( result->status().status(), kiapi::common::ApiStatusCode::AS_OK );
 
-    kiapi::common::commands::FocusOnItemResponse response;
+    kiapi::internal::FocusOnItemResponse response;
     BOOST_REQUIRE( result->message().UnpackTo( &response ) );
-    BOOST_CHECK_EQUAL( response.status(), kiapi::common::commands::CPS_OK );
+    BOOST_CHECK_EQUAL( response.status(), kiapi::internal::CPS_OK );
 
     // Sheet paths belong to the schematic handler
     command.mutable_focus_item()->mutable_sheet_path();
