@@ -22,14 +22,16 @@
 #include <confirm.h>
 #include <downgrade_target.h>
 #include <eda_base_frame.h>
+#include <common.h>
 #include <wx/msgdlg.h>
+#include <widgets/wx_dirpickerctrl.h>
 
 #include "dialog_downgrade_report.h"
+#include "kiplatform/environment.h"
 
 
 DIALOG_EXPORT_OLDER_VERSION::DIALOG_EXPORT_OLDER_VERSION( wxWindow* aParent, const wxArrayString& aTargets,
-                                                          const wxArrayString& aVariants,
-                                                          const wxString&      aDefaultPath ) :
+                                                          const wxArrayString& aVariants ) :
         DIALOG_EXPORT_OLDER_VERSION_BASE( aParent )
 {
     m_targetChoice->Append( aTargets );
@@ -46,7 +48,16 @@ DIALOG_EXPORT_OLDER_VERSION::DIALOG_EXPORT_OLDER_VERSION( wxWindow* aParent, con
                           } );
     updateVariantChoice();
 
-    m_destPicker->SetPath( aDefaultPath );
+    m_dirPicker->SetupPathHandlers(
+            [&]( const wxString& aRawPath )
+            {
+                wxString current = ExpandTextVars( aRawPath, &Prj(), INTERNAL );
+                return ExpandEnvVarSubstitutions( current, &Prj() );
+            },
+            []( const wxString& aRawPath )
+            {
+                return aRawPath;
+            } );
 
     SetupStandardButtons( { { wxID_OK, _( "Continue" ) } } );
 
@@ -84,7 +95,7 @@ void DIALOG_EXPORT_OLDER_VERSION::updateVariantChoice()
 
 wxString DIALOG_EXPORT_OLDER_VERSION::GetPath() const
 {
-    return m_destPicker->GetPath();
+    return m_dirPicker->GetResolvedPath();
 }
 
 
@@ -94,9 +105,20 @@ bool DIALOG_EXPORT_OLDER_VERSION::GetDropInsteadOfApproximate() const
 }
 
 
+bool DIALOG_EXPORT_OLDER_VERSION::TransferDataToWindow()
+{
+    // If the dialog state didn't load anything for the output path control, then initialize it to the
+    // user's documents path.  (We can't set it to the project path, as that will result in nested projects.)
+    if( m_dirPicker->GetPath().IsEmpty() )
+        m_dirPicker->SetPath( KIPLATFORM::ENV::GetDocumentsPath() );
+
+    return true;
+}
+
+
 bool DIALOG_EXPORT_OLDER_VERSION::TransferDataFromWindow()
 {
-    if( m_destPicker->GetPath().IsEmpty() )
+    if( m_dirPicker->GetPath().IsEmpty() )
     {
         DisplayErrorMessage( this, _( "Choose a destination folder." ) );
         return false;
@@ -134,7 +156,7 @@ void RunExportForOlderVersion( EDA_BASE_FRAME* aFrame, const DOWNGRADE_EXPORT_RU
     for( const wxString& name : result.m_variantsFound )
         variantNames.Add( name );
 
-    DIALOG_EXPORT_OLDER_VERSION setupDlg( aFrame, names, variantNames, aFrame->GetMruPath() );
+    DIALOG_EXPORT_OLDER_VERSION setupDlg( aFrame, names, variantNames );
 
     if( setupDlg.ShowModal() != wxID_OK )
         return;

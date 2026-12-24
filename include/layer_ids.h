@@ -700,6 +700,26 @@ enum LAYER_3D_ID : int
  */
 KICOMMON_API wxString LayerName( int aLayer );
 
+/**
+ * Return the characters that a layer name may not contain.
+ *
+ * Plot file names are built from layer names, so the file system's rules apply.
+ */
+KICOMMON_API wxString ForbiddenLayerNameChars();
+
+/**
+ * Return a message explaining why \a aName cannot be a layer name, empty if it can.
+ *
+ * Uniqueness is not checked here, that depends on the other layers of the board.
+ */
+KICOMMON_API wxString LayerNameError( const wxString& aName );
+
+/**
+ * Return \a aName with anything a layer name may not contain replaced, so the result can be
+ * used as a layer name. An empty name stays empty.
+ */
+KICOMMON_API wxString SanitizeLayerName( const wxString& aName );
+
 
 // Some elements do not have yet a visibility control
 // from a dialog, but have a visibility control flag.
@@ -827,6 +847,19 @@ inline bool IsUserLayer( PCB_LAYER_ID aLayerId )
 {
     return aLayerId == Dwgs_User || aLayerId == Cmts_User || aLayerId == Eco1_User
            || aLayerId == Eco2_User || ( aLayerId >= User_1 && !IsCopperLayer( aLayerId ) );
+}
+
+
+/**
+ * Test whether a layer is one of the numbered user layers, User.1 to User.45.
+ *
+ * @param aLayerId = Layer to test
+ * @return true if aLayer is a numbered user layer. Unlike IsUserLayer() this leaves out the
+ *         drawing, comment and ECO layers, which carry documentation of their own.
+ */
+inline bool IsUserDefinedLayer( PCB_LAYER_ID aLayerId )
+{
+    return aLayerId >= User_1 && aLayerId <= User_45 && !IsCopperLayer( aLayerId );
 }
 
 

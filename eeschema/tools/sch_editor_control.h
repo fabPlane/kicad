@@ -48,6 +48,9 @@ public:
 
     ~SCH_EDITOR_CONTROL() { }
 
+    /// Drop the clipboard's sheet screens when the whole schematic is replaced.
+    void Reset( RESET_REASON aReason ) override;
+
     int New( const TOOL_EVENT& aEvent );
     int Open( const TOOL_EVENT& aEvent );
     int Save( const TOOL_EVENT& aEvent );
@@ -113,6 +116,7 @@ public:
     int ShowCreateNetChain( const TOOL_EVENT& aEvent );
 
     int AssignNetclass( const TOOL_EVENT& aEvent );
+    int CreateBusAlias( const TOOL_EVENT& aEvent );
     int FindNetInInspector( const TOOL_EVENT& aEvent );
 
     int Undo( const TOOL_EVENT& aEvent );

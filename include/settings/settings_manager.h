@@ -222,9 +222,10 @@ public:
      * If the given settings file cannot be found, returns the default settings.
      *
      * @param aName is the name of the color scheme to load.
+     * @param aFound if given, reports whether a scheme of that name exists.
      * @return a loaded COLOR_SETTINGS object.
      */
-    COLOR_SETTINGS* GetColorSettings( const wxString& aName );
+    COLOR_SETTINGS* GetColorSettings( const wxString& aName, bool* aFound = nullptr );
 
     std::vector<COLOR_SETTINGS*> GetColorSettingsList();
 
@@ -378,6 +379,15 @@ public:
      * Synchronize the global field name templates into every loaded project.
      */
     void SyncGlobalFieldNameTemplatesToProjects();
+
+    /**
+     * Reread aProject's project file after something outside KiCad's settings code replaced it on
+     * disk, such as a workspace download, and tell the open editors to apply the new settings.
+     * Otherwise the next save from any editor writes the stale settings back over the new file.
+     *
+     * @return false when the file could not be read.
+     */
+    bool ProjectFileReplaced( PROJECT& aProject );
 
     /**
      * Save a loaded project.
@@ -628,9 +638,9 @@ T* GetToolbarSettings( const wxString& aFilename )
 }
 
 
-inline COLOR_SETTINGS* GetColorSettings( const wxString& aName )
+inline COLOR_SETTINGS* GetColorSettings( const wxString& aName, bool* aFound = nullptr )
 {
-    return Pgm().GetSettingsManager().GetColorSettings( aName );
+    return Pgm().GetSettingsManager().GetColorSettings( aName, aFound );
 }
 
 #endif

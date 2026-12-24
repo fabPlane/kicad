@@ -49,6 +49,20 @@ def test_pcb_drc_rejects_unavailable_second_item(kitest: KiTestFixture, tmp_path
     assert not report.exists()
 
 
+def test_pcb_drc_refills_tied_legacy_zones(kitest: KiTestFixture, tmp_path: Path):
+    # Legacy (tstamp 0) zones share a UUID, so equal-priority zones tie both ways
+    source = kitest.get_data_file_path("cli/tied_legacy_zones/bb-tb6612fng.kicad_pcb")
+    board = tmp_path / source.name
+    board.write_bytes(source.read_bytes())
+    report = tmp_path / "drc.json"
+
+    _, _, exitcode = utils.run_and_capture([
+        utils.kicad_cli(), "pcb", "drc", "--refill-zones", "--format", "json", "-o", str(report), str(board)
+    ], timeout=60)
+
+    assert exitcode == 0
+
+
 def get_generated_path(kitest: KiTestFixture,
                        input_file: Path,
                        test_name: str,
@@ -327,13 +341,15 @@ def test_pcb_export_pos_exclude_bom(kitest: KiTestFixture, tmp_path: Path):
     assert re.search(r"^D1 ", excluded, re.M) and not re.search(r"^D2 ", excluded, re.M)
 
 
-def test_pcb_export_dxf_exclude_value(kitest: KiTestFixture, tmp_path: Path):
+@pytest.mark.parametrize("mode", [[], ["--use-contours"]])
+def test_pcb_export_dxf_exclude_value(kitest: KiTestFixture, tmp_path: Path, mode: List[str]):
     board = kitest.get_data_file_path("pcbnew/issue5830.kicad_pcb")
 
     def export(name: str, *options: str) -> int:
         out = tmp_path / name
         stdout, stderr, exitcode = utils.run_and_capture(
-            [utils.kicad_cli(), "pcb", "export", "dxf", "--layers", "F.Fab", *options, "-o", str(out), str(board)])
+            [utils.kicad_cli(), "pcb", "export", "dxf", "--layers", "F.Fab", *mode, *options, "-o", str(out),
+             str(board)])
         assert exitcode == 0, stdout + stderr
         return (out / "issue5830-F_Fab.dxf").stat().st_size
 

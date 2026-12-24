@@ -242,6 +242,18 @@ void SCHEMATIC::SetProject( PROJECT* aPrj )
 }
 
 
+int SCHEMATIC::CheckAnnotateAll( ANNOTATION_ERROR_HANDLER aErrorHandler )
+{
+    SCH_REFERENCE_LIST referenceList;
+    Hierarchy().GetSymbols( referenceList, SYMBOL_FILTER_NON_POWER, true );
+
+    if( referenceList.GetCount() == 0 )
+        return 0;
+
+    return referenceList.CheckAnnotation( aErrorHandler );
+}
+
+
 void SCHEMATIC::CacheExistingAnnotation()
 {
     wxCHECK2( m_project, return );
@@ -2299,7 +2311,7 @@ void SCHEMATIC::RecomputeIntersheetRefs()
             if( fields.size() == 1 && fields[0].GetTextPos() == globalLabel->GetPosition() )
                 globalLabel->AutoplaceFields( CurrentSheet().LastScreen(), AUTOPLACE_AUTO );
 
-            CurrentSheet().LastScreen()->Update( globalLabel );
+            CurrentSheet().LastScreen()->UpdateDisplayBounds( globalLabel );
 
             for( SCH_FIELD& field : globalLabel->GetFields() )
                 field.ClearBoundingBoxCache();
@@ -2379,7 +2391,16 @@ wxString SCHEMATIC::GetOperatingPoint( const wxString& aNetName, int aPrecision,
 int SCHEMATIC::FixupJunctionsAfterImport( const std::function<void( SCH_LINE*, SCH_LINE* )>& aOnSplit )
 {
     SCH_SCREENS screens( Root() );
-    int         count = 0;
+
+    return FixupJunctionsAfterImport( screens, aOnSplit );
+}
+
+
+int SCHEMATIC::FixupJunctionsAfterImport( SCH_SCREENS& aScreens,
+                                          const std::function<void( SCH_LINE*, SCH_LINE* )>& aOnSplit )
+{
+    SCH_SCREENS& screens = aScreens;
+    int          count = 0;
 
     for( SCH_SCREEN* screen = screens.GetFirst(); screen; screen = screens.GetNext() )
     {
@@ -2579,6 +2600,23 @@ EMBEDDED_FILES* SCHEMATIC::GetEmbeddedFiles()
 const EMBEDDED_FILES* SCHEMATIC::GetEmbeddedFiles() const
 {
     return static_cast<const EMBEDDED_FILES*>( this );
+}
+
+
+const EMBEDDED_FILES::EMBEDDED_FILE* SCHEMATIC::GetEmbeddedDrawingSheet() const
+{
+    const wxString prefix = wxString( FILEEXT::KiCadUriPrefix ) + wxS( "://" );
+    wxString       name;
+
+    if( !Settings().m_SchDrawingSheetFileName.StartsWith( prefix, &name ) )
+        return nullptr;
+
+    const EMBEDDED_FILES::EMBEDDED_FILE* file = GetEmbeddedFiles()->GetEmbeddedFile( name );
+
+    if( !file || file->type != EMBEDDED_FILES::EMBEDDED_FILE::FILE_TYPE::WORKSHEET )
+        return nullptr;
+
+    return file;
 }
 
 

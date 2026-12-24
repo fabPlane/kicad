@@ -37,11 +37,18 @@
 #include <drill/drill_symbol_assigner.h>
 #include <drill/drill_symbol_profile.h>
 #include <pcb_track.h>
+#include <pcb_view.h>
+#include <tool/tool_manager.h>
+#include <tools/pcb_selection_tool.h>
 #include <base_units.h>
 #include <core/kicad_algo.h>
 #include <properties/property_mgr.h>
 #include <view/view.h>
 #include <pcbnew_utils/board_file_utils.h>
+#include <pcbnew_utils/board_test_utils.h>
+#include <router/pns_kicad_iface.h>
+#include <router/pns_router.h>
+#include <settings/settings_manager.h>
 
 #include <google/protobuf/any.pb.h>
 #include <wx/filename.h>
@@ -121,6 +128,32 @@ int cellCount( const PCB_DRILL_CHART& aChart, const wxString& aText )
     return count;
 }
 
+// Complete the point pick as if the user chose the chart from overlapping items.
+class CHART_SELECTION_TOOL : public PCB_SELECTION_TOOL
+{
+public:
+    CHART_SELECTION_TOOL( PCB_DRILL_CHART& aChart, TOOL_EVENT& aEvent ) :
+            m_chart( aChart ),
+            m_event( aEvent )
+    {
+    }
+
+    using PCB_SELECTION_TOOL::selectOnDoubleClick;
+
+private:
+    bool selectPoint( const VECTOR2I&, bool, bool*, CLIENT_SELECTION_FILTER ) override
+    {
+        // The menu's nested Wait() reuses the same wakeup event as the double-click.
+        m_event = TOOL_EVENT( TC_COMMAND, TA_CHOICE_MENU_CLOSED );
+        m_event.SetHasPosition( false );
+        select( &m_chart );
+        return true;
+    }
+
+    PCB_DRILL_CHART& m_chart;
+    TOOL_EVENT&      m_event;
+};
+
 } // namespace
 
 
@@ -143,6 +176,35 @@ BOOST_AUTO_TEST_CASE( GroupsHolesBySizeAndPlating )
 
     BOOST_CHECK_EQUAL( cellCount( chart, wxT( "Yes" ) ), 2 );
     BOOST_CHECK_EQUAL( cellCount( chart, wxT( "No" ) ), 1 );
+}
+
+
+BOOST_AUTO_TEST_CASE( DoubleClickSelectsOriginalRowAfterDisambiguation )
+{
+    KIGFX::PCB_VIEW view;
+    BOARD           board;
+    buildHoles( board );
+
+    PCB_DRILL_CHART chart( &board );
+    chart.RebuildCells( board );
+
+    constexpr int row = 2;
+    BOOST_REQUIRE( chart.IsDataRow( row ) );
+
+    TOOL_EVENT click( TC_MOUSE, TA_MOUSE_DBLCLICK, BUT_LEFT );
+    click.SetMousePosition( chart.GetCell( row, 0 )->GetBoundingBox().Centre() );
+
+    TOOL_MANAGER mgr;
+    mgr.SetEnvironment( &board, &view, nullptr, nullptr, nullptr );
+    auto* tool = new CHART_SELECTION_TOOL( chart, click );
+    mgr.RegisterTool( tool );
+
+    BOOST_CHECK( tool->selectOnDoubleClick( click ) );
+    BOOST_REQUIRE( !click.HasPosition() );
+    BOOST_CHECK_EQUAL( tool->GetSelection().GetSize(), chart.GetColCount() );
+
+    for( int col = 0; col < chart.GetColCount(); ++col )
+        BOOST_CHECK( tool->GetSelection().Contains( chart.GetCell( row, col ) ) );
 }
 
 
@@ -1063,6 +1125,28 @@ BOOST_AUTO_TEST_CASE( DefaultColumnHeadingsSurviveBeingLeftOutOfTheFile )
         BOOST_CHECK( reloaded->Columns()[ii].m_Heading == columns[ii].m_Heading );
         BOOST_CHECK( reloaded->Columns()[ii].m_Align == columns[ii].m_Align );
     }
+}
+
+
+// Drill maps sit on documentation layers, so the router has nothing to sync
+BOOST_AUTO_TEST_CASE( RouterSyncSkipsDrillMaps )
+{
+    SETTINGS_MANAGER       settingsManager;
+    std::unique_ptr<BOARD> board;
+
+    KI_TEST::LoadBoard( settingsManager, "api_kitchen_sink", board );
+    BOOST_REQUIRE( std::any_of( board->Drawings().begin(), board->Drawings().end(),
+                                []( const BOARD_ITEM* aItem )
+                                {
+                                    return aItem->Type() == PCB_DRILL_MAP_T;
+                                } ) );
+
+    PNS::ROUTER          router;
+    PNS_KICAD_IFACE_BASE iface;
+
+    iface.SetBoard( board.get() );
+    router.SetInterface( &iface );
+    BOOST_CHECK_NO_THROW( router.SyncWorld() );
 }
 
 

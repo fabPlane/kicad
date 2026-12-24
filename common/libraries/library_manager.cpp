@@ -714,6 +714,9 @@ void LIBRARY_MANAGER::maintainPcmLibraries()
     const ENV_VAR_MAP& vars = Pgm().GetLocalEnvVariables();
     std::optional<wxString> packagesPath = ENV_VAR::GetVersionedEnvVarValue( vars, wxT( "3RD_PARTY" ) );
 
+    if( packagesPath )
+        packagesPath = ExpandEnvVarSubstitutions( *packagesPath, nullptr );
+
     if( packagesPath && settings->m_PcmLibAutoAdd )
     {
         // Scan for libraries in PCM packages directory
@@ -2157,6 +2160,21 @@ std::optional<LIB_STATUS> LIBRARY_MANAGER_ADAPTER::LoadLibraryEntry( const wxStr
         return LoadOne( *result );
 
     return std::nullopt;
+}
+
+
+bool LIBRARY_MANAGER_ADAPTER::LoadEnabledLibrary( const wxString& aNickname )
+{
+    std::optional<LIBRARY_TABLE_ROW*> row = GetRow( aNickname );
+
+    if( !row || ( *row )->Disabled() )
+        return false;
+
+    // HasLibrary follows the project row's precedence, where IsLibraryLoaded can answer for a shadowed global
+    if( !HasLibrary( aNickname ) )
+        LoadLibraryEntry( aNickname );
+
+    return HasLibrary( aNickname );
 }
 
 

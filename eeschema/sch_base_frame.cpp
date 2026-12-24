@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <advanced_config.h>
 #include <base_units.h>
+#include <name_validation.h>
 #include <kiplatform/environment.h>
 #include <kiplatform/io.h>
 #include <wildcards_and_files_ext.h>
@@ -755,6 +756,19 @@ wxString SCH_BASE_FRAME::SelectLibrary( const wxString& aDialogTitle, const wxSt
 
         case wxID_OK:
             libraryName = dlg.GetTextSelection();
+
+            if( libraryName.IsEmpty() )
+            {
+                DisplayError( this, _( "A library must be specified." ) );
+                break;
+            }
+            else if( LIB_ID::FixIllegalLibNicknameChars( libraryName ) != UTF8( libraryName ) )
+            {
+                DisplayError( this, wxString::Format( _( "Library name may not contain '%s'." ),
+                                                      GetLibNicknameForbiddenCharsForDisplay() ) );
+                break;
+            }
+
             Prj().SetRString( PROJECT::SCH_LIB_SELECT, libraryName );
             dlg.GetExtraCheckboxValues();
             return libraryName;
@@ -773,6 +787,19 @@ wxString SCH_BASE_FRAME::SelectLibrary( const wxString& aDialogTitle, const wxSt
             }
 
             libraryName = fn.GetName();
+
+            if( fn.GetFullPath().IsEmpty() )
+            {
+                // An error message here would just be nagging....
+                break;
+            }
+            else if( LIB_ID::FixIllegalLibNicknameChars( libraryName ) != UTF8( libraryName ) )
+            {
+                DisplayError( this, wxString::Format( _( "Library name may not contain '%s'." ),
+                                                      GetLibNicknameForbiddenCharsForDisplay() ) );
+                break;
+            }
+
             Prj().SetRString( PROJECT::SCH_LIB_PATH, fn.GetPath() );
 
             LIBRARY_TABLE_SCOPE scope = tableChooser.GetUseGlobalTable() ? LIBRARY_TABLE_SCOPE::GLOBAL
@@ -845,8 +872,6 @@ void SCH_BASE_FRAME::setSymWatcher( const LIB_ID* aID )
         wxLogTrace( traceLibWatch, "Could not get URI for library %s", wxString( aID->GetLibNickname().c_str() ) );
         return;
     }
-
-    m_watcherLibName = aID->GetLibNickname().wx_str();
 
     wxLogTrace( traceLibWatch, "Setting up watcher for %s", tmp );
 
@@ -991,20 +1016,16 @@ void SCH_BASE_FRAME::OnSymChangeDebounceTimer( wxTimerEvent& aEvent )
 
     m_inSymChangeTimerEvent = true;
 
-    if( !hasUnsavedLibraryEdits( m_watcherLibName )
-          || IsOK( this, _( "The library containing the current symbol has changed.\n"
-                            "Do you want to reload the library?" ) ) )
-    {
-        wxLogTrace( traceLibWatch, "Sending refresh symbol mail" );
+    // The editor refreshes only what holds no unsaved edits, and a save over the change asks first
+    wxLogTrace( traceLibWatch, "Sending refresh symbol mail" );
 
-        // For directory libraries, GetFullPath() appends a trailing separator which
-        // won't match the library table URI. Use GetPath() for directories instead.
-        std::string libName = m_watcherIsDir ? m_watcherFileName.GetPath().ToStdString()
-                                             : m_watcherFileName.GetFullPath().ToStdString();
+    // For directory libraries, GetFullPath() appends a trailing separator which
+    // won't match the library table URI. Use GetPath() for directories instead.
+    std::string libName = m_watcherIsDir ? m_watcherFileName.GetPath().ToStdString()
+                                         : m_watcherFileName.GetFullPath().ToStdString();
 
-        Kiway().ExpressMail( FRAME_SCH_VIEWER, MAIL_REFRESH_SYMBOL, libName );
-        Kiway().ExpressMail( FRAME_SCH_SYMBOL_EDITOR, MAIL_REFRESH_SYMBOL, libName );
-    }
+    Kiway().ExpressMail( FRAME_SCH_VIEWER, MAIL_REFRESH_SYMBOL, libName );
+    Kiway().ExpressMail( FRAME_SCH_SYMBOL_EDITOR, MAIL_REFRESH_SYMBOL, libName );
 
     m_inSymChangeTimerEvent = false;
 }

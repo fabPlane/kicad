@@ -1787,42 +1787,48 @@ bool PCB_VIA::IsTented( PCB_LAYER_ID aLayer ) const
 
 int PCB_VIA::GetSolderMaskExpansion() const
 {
-    if( const BOARD* board = GetBoard() )
-        return board->GetDesignSettings().m_SolderMaskExpansion;
-    else
-        return 0;
+    const BOARD*       board = GetBoard();
+    std::optional<int> margin;
+
+    if( board && board->GetDesignSettings().m_DRCEngine
+        && board->GetDesignSettings().m_DRCEngine->HasRulesForConstraintType( SOLDER_MASK_EXPANSION_CONSTRAINT ) )
+    {
+        DRC_CONSTRAINT constraint = board->GetDesignSettings().m_DRCEngine->EvalRules( SOLDER_MASK_EXPANSION_CONSTRAINT,
+                                                                                       this, nullptr, GetLayer() );
+
+        if( constraint.m_Value.HasOpt() )
+            margin = constraint.m_Value.Opt();
+    }
+
+    if( !margin.has_value() && board )
+        margin = board->GetDesignSettings().m_SolderMaskExpansion;
+
+    return std::max( margin.value_or( 0 ), -GetWidth( GetLayer() ) / 2 );
 }
 
 
 int PCB_TRACK::GetSolderMaskExpansion() const
 {
-    int margin = 0;
+    const BOARD*       board = GetBoard();
+    std::optional<int> margin;
 
-    if( GetBoard() && GetBoard()->GetDesignSettings().m_DRCEngine
-        && GetBoard()->GetDesignSettings().m_DRCEngine->HasRulesForConstraintType( SOLDER_MASK_EXPANSION_CONSTRAINT ) )
+    if( board && board->GetDesignSettings().m_DRCEngine
+        && board->GetDesignSettings().m_DRCEngine->HasRulesForConstraintType( SOLDER_MASK_EXPANSION_CONSTRAINT ) )
     {
-        DRC_CONSTRAINT constraint;
-        DRC_ENGINE*    drcEngine = GetBoard()->GetDesignSettings().m_DRCEngine.get();
-
-        constraint = drcEngine->EvalRules( SOLDER_MASK_EXPANSION_CONSTRAINT, this, nullptr, m_layer );
+        DRC_CONSTRAINT constraint = board->GetDesignSettings().m_DRCEngine->EvalRules( SOLDER_MASK_EXPANSION_CONSTRAINT,
+                                                                                       this, nullptr, m_layer );
 
         if( constraint.m_Value.HasOpt() )
             margin = constraint.m_Value.Opt();
     }
-    else if( m_solderMaskMargin.has_value() )
-    {
-        margin = m_solderMaskMargin.value();
-    }
-    else if( const BOARD* board = GetBoard() )
-    {
+
+    if( !margin.has_value() )
+        margin = m_solderMaskMargin;
+
+    if( !margin.has_value() && board )
         margin = board->GetDesignSettings().m_SolderMaskExpansion;
-    }
 
-    // Ensure the resulting mask opening has a non-negative size
-    if( margin < 0 )
-        margin = std::max( margin, -m_width / 2 );
-
-    return margin;
+    return std::max( margin.value_or( 0 ), -m_width / 2 );
 }
 
 
@@ -2353,7 +2359,7 @@ bool PCB_VIA::FlashLayer( const LSET& aLayers ) const
 }
 
 
-bool PCB_VIA::FlashLayer( int aLayer ) const
+bool PCB_VIA::FlashLayer( int aLayer, bool aOnlyCheckIfPermitted ) const
 {
     // Return the "normal" shape if the caller doesn't specify a particular layer
     if( aLayer == UNDEFINED_LAYER )
@@ -2391,7 +2397,7 @@ bool PCB_VIA::FlashLayer( int aLayer ) const
         return layer == Padstack().Drill().start || layer == Padstack().Drill().end;
     }
 
-    if( GetZoneLayerOverride( layer ) == ZLO_FORCE_FLASHED )
+    if( GetZoneLayerOverride( layer ) == ZLO_FORCE_FLASHED || aOnlyCheckIfPermitted )
     {
         return true;
     }
@@ -3214,8 +3220,12 @@ bool PCB_ARC::IsDegenerated( int aThreshold ) const
 
 bool PCB_TRACK::cmp_tracks::operator() ( const PCB_TRACK* a, const PCB_TRACK* b ) const
 {
-    if( a->GetNetCode() != b->GetNetCode() )
-        return a->GetNetCode() < b->GetNetCode();
+    // Files name nets and a load numbers them in order of appearance, so codes don't survive a save
+    if( a->GetNet() != b->GetNet() )
+    {
+        if( int cmp = a->GetNetname().Cmp( b->GetNetname() ) )
+            return cmp < 0;
+    }
 
     if( a->GetLayer() != b->GetLayer() )
         return a->GetLayer() < b->GetLayer();
@@ -3319,9 +3329,6 @@ void PCB_TRACK::TransformShapeToPolygon( SHAPE_POLY_SET& aBuffer, PCB_LAYER_ID a
         const PCB_ARC* arc = static_cast<const PCB_ARC*>( this );
         int            width = m_width + ( 2 * aClearance );
 
-        if( IsSolderMaskLayer( aLayer ) )
-            width += 2 * GetSolderMaskExpansion();
-
         TransformArcToPolygon( aBuffer, arc->GetStart(), arc->GetMid(), arc->GetEnd(), width, aError, aErrorLoc );
         break;
     }
@@ -3329,9 +3336,6 @@ void PCB_TRACK::TransformShapeToPolygon( SHAPE_POLY_SET& aBuffer, PCB_LAYER_ID a
     default:
     {
         int width = m_width + ( 2 * aClearance );
-
-        if( IsSolderMaskLayer( aLayer ) )
-            width += 2 * GetSolderMaskExpansion();
 
         TransformOvalToPolygon( aBuffer, m_Start, m_End, width, aError, aErrorLoc );
 

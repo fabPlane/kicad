@@ -26,7 +26,6 @@
 #include <erc/erc_item.h>
 #include <erc/erc_settings.h>
 #include <geometry/shape_segment.h>
-#include <geometry/shape_simple.h>
 #include <sch_line.h>
 #include <sch_marker.h>
 #include <sch_rtree.h>
@@ -47,11 +46,7 @@ SCH_RULE_AREA::~SCH_RULE_AREA()
 {
     // Break bidirectional references so that items destroyed after this rule area
     // don't try to call RemoveItem() on freed memory.
-    for( SCH_ITEM* item : m_items )
-        item->RemoveRuleAreaFromCache( this );
-
-    for( SCH_DIRECTIVE_LABEL* label : m_directives )
-        label->RemoveConnectedRuleArea( this );
+    removeReciprocalLinks();
 }
 
 
@@ -126,43 +121,6 @@ bool SCH_RULE_AREA::Deserialize( const google::protobuf::Any& aContainer )
 std::vector<int> SCH_RULE_AREA::ViewGetLayers() const
 {
     return { LAYER_RULE_AREAS, LAYER_NOTES_BACKGROUND, LAYER_SELECTION_SHADOWS };
-}
-
-
-std::vector<SHAPE*> SCH_RULE_AREA::MakeEffectiveShapes( bool aEdgeOnly ) const
-{
-    std::vector<SHAPE*> effectiveShapes;
-    int                 width = GetEffectiveWidth();
-
-    switch( m_shape )
-    {
-    case SHAPE_T::POLY:
-        if( GetPolyShape().OutlineCount() == 0 ) // malformed/empty polygon
-            break;
-
-        for( int ii = 0; ii < GetPolyShape().OutlineCount(); ++ii )
-        {
-            const SHAPE_LINE_CHAIN& l = GetPolyShape().COutline( ii );
-
-            if( IsSolidFill() && !aEdgeOnly )
-                effectiveShapes.emplace_back( new SHAPE_SIMPLE( l ) );
-
-            if( width > 0 || !IsSolidFill() || aEdgeOnly )
-            {
-                int segCount = l.SegmentCount();
-
-                for( int jj = 0; jj < segCount; jj++ )
-                    effectiveShapes.emplace_back( new SHAPE_SEGMENT( l.CSegment( jj ), width ) );
-            }
-        }
-
-        break;
-
-    default:
-        return SCH_SHAPE::MakeEffectiveShapes( aEdgeOnly );
-    }
-
-    return effectiveShapes;
 }
 
 
@@ -263,6 +221,31 @@ void SCH_RULE_AREA::Plot( PLOTTER* aPlotter, bool aBackground, const SCH_PLOT_OP
 wxString SCH_RULE_AREA::GetItemDescription( UNITS_PROVIDER* aUnitsProvider, bool aFull ) const
 {
     return _( "Schematic rule area" );
+}
+
+
+bool SCH_RULE_AREA::HasConnectivityChanges( const SCH_ITEM* aItem, const SCH_SHEET_PATH* aInstance ) const
+{
+    if( aItem == this )
+        return false;
+
+    const SCH_RULE_AREA* ruleArea = dynamic_cast<const SCH_RULE_AREA*>( aItem );
+
+    wxCHECK( ruleArea, false );
+
+    const SHAPE_POLY_SET& poly = GetPolyShape();
+    const SHAPE_POLY_SET& otherPoly = ruleArea->GetPolyShape();
+
+    if( poly.OutlineCount() != otherPoly.OutlineCount() )
+        return true;
+
+    for( int ii = 0; ii < poly.OutlineCount(); ++ii )
+    {
+        if( poly.COutline( ii ) != otherPoly.COutline( ii ) )
+            return true;
+    }
+
+    return false;
 }
 
 
@@ -500,6 +483,16 @@ void SCH_RULE_AREA::resetCaches()
 }
 
 
+void SCH_RULE_AREA::removeReciprocalLinks()
+{
+    for( SCH_ITEM* item : m_items )
+        item->RemoveRuleAreaFromCache( this );
+
+    for( SCH_DIRECTIVE_LABEL* label : m_directives )
+        label->RemoveConnectedRuleArea( this );
+}
+
+
 void SCH_RULE_AREA::RefreshContainedItemsAndDirectives( SCH_SCREEN* screen )
 {
     EE_RTREE&   items = screen->Items();
@@ -516,7 +509,10 @@ void SCH_RULE_AREA::RefreshContainedItemsAndDirectives( SCH_SCREEN* screen )
         assert( labelConnectionPoints.size() == 1 );
 
         if( GetPolyShape().CollideEdge( labelConnectionPoints[0], nullptr, 5 ) )
-            addDirective( label );
+        {
+            AddDirective( label );
+            m_directiveIDs.insert( label->m_Uuid );
+        }
     }
 
     // Next find any connectable items which lie within the rule area
@@ -578,16 +574,35 @@ SCH_RULE_AREA::UpdateRuleAreasInScreens( std::unordered_set<SCH_SCREEN*>& screen
 {
     std::vector<std::pair<SCH_RULE_AREA*, SCH_SCREEN*>> forceUpdateRuleAreas;
 
+    auto clearItem = []( SCH_ITEM* item )
+    {
+        // Any remaining area is outside the screen being refreshed. Preserve the item's
+        // ID so incremental connectivity can still find former members of a removed area.
+        for( SCH_RULE_AREA* area : item->GetRuleAreaCache() )
+        {
+            area->m_items.erase( item );
+            area->m_prev_items.insert( item->m_Uuid );
+        }
+
+        item->ClearRuleAreasCache();
+    };
+
     for( SCH_SCREEN* screen : screens )
     {
         // First reset all item caches - must be done first to ensure two rule areas
         // on the same item don't overwrite each other's caches.  Pins are owned by
         // symbols and are not in the screen's item tree, so clear them through their parent.
+        for( SCH_ITEM* item : screen->Items().OfType( SCH_RULE_AREA_T ) )
+        {
+            SCH_RULE_AREA* area = static_cast<SCH_RULE_AREA*>( item );
+
+            // An area can still have members held by undo history, outside the screen's item tree.
+            area->removeReciprocalLinks();
+            area->resetCaches();
+        }
+
         for( SCH_ITEM* item : screen->Items() )
         {
-            if( item->Type() == SCH_RULE_AREA_T )
-                static_cast<SCH_RULE_AREA*>( item )->resetCaches();
-
             if( item->Type() == SCH_DIRECTIVE_LABEL_T )
             {
                 static_cast<SCH_DIRECTIVE_LABEL*>( item )->ClearConnectedRuleAreas();
@@ -596,17 +611,10 @@ SCH_RULE_AREA::UpdateRuleAreasInScreens( std::unordered_set<SCH_SCREEN*>& screen
                     view->Update( item, KIGFX::REPAINT );
             }
 
-            item->ClearRuleAreasCache();
+            clearItem( item );
 
             if( item->Type() == SCH_SYMBOL_T )
-            {
-                item->RunOnChildren(
-                        []( SCH_ITEM* aChild )
-                        {
-                            aChild->ClearRuleAreasCache();
-                        },
-                        RECURSE_MODE::NO_RECURSE );
-            }
+                item->RunOnChildren( clearItem, RECURSE_MODE::NO_RECURSE );
         }
 
         // Secondly refresh the contained items
@@ -695,11 +703,10 @@ void SCH_RULE_AREA::GetMsgPanelInfo( EDA_DRAW_FRAME* aFrame, std::vector<MSG_PAN
 }
 
 
-void SCH_RULE_AREA::addDirective( SCH_DIRECTIVE_LABEL* label )
+void SCH_RULE_AREA::AddDirective( SCH_DIRECTIVE_LABEL* aLabel )
 {
-    label->AddConnectedRuleArea( this );
-    m_directives.insert( label );
-    m_directiveIDs.insert( label->m_Uuid );
+    aLabel->AddConnectedRuleArea( this );
+    m_directives.insert( aLabel );
 }
 
 

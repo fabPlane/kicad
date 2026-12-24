@@ -172,12 +172,12 @@ public:
         return false;
     }
 
-    virtual std::vector<SHAPE*> MakeEffectiveShapes( bool aEdgeOnly = false ) const override;
-
     virtual void Plot( PLOTTER* aPlotter, bool aBackground, const SCH_PLOT_OPTS& aPlotOpts,
                        int aUnit, int aBodyStyle, const VECTOR2I& aOffset, bool aDimmed ) override;
 
     wxString GetItemDescription( UNITS_PROVIDER* aUnitsProvider, bool aFull ) const override;
+
+    bool HasConnectivityChanges( const SCH_ITEM* aItem, const SCH_SHEET_PATH* aInstance = nullptr ) const override;
 
     /// Refresh the list of items which this rule area affects.
     void RefreshContainedItemsAndDirectives( SCH_SCREEN* screen );
@@ -216,6 +216,9 @@ public:
     /// Remove an item from this rule area's caches (called when the item is deleted).
     void RemoveItem( SCH_ITEM* aItem );
 
+    /// Add a directive label which applies to items within this rule area.
+    void AddDirective( SCH_DIRECTIVE_LABEL* aLabel );
+
     /// Remove a directive label from this rule area's caches (called when the label is deleted).
     void RemoveDirective( SCH_DIRECTIVE_LABEL* aLabel );
 
@@ -246,14 +249,13 @@ public:
     std::unordered_set<SCH_DIRECTIVE_LABEL*>& _GetContainedDirectives() { return m_directives; }
 
 protected:
-    /// Add a directive label which applies to items within ths rule area.
-    void addDirective( SCH_DIRECTIVE_LABEL* label );
-
     /// Add an item to the list of items which this rule area affects.
     void addContainedItem( SCH_ITEM* item );
 
     /// Reset all item and directive caches, saving the current state first.
     void resetCaches();
+
+    void removeReciprocalLinks();
 
     void swapData( SCH_ITEM* aItem ) override;
 
@@ -280,6 +282,7 @@ protected:
 
     /// All #SCH_DIRECTIVE_LABEL objects attached to the rule area border.  No ownership.
     std::unordered_set<SCH_DIRECTIVE_LABEL*> m_directives;
+    /// Attachments found by the last geometry refresh, used to detect connectivity changes.
     std::unordered_set<KIID>                 m_directiveIDs;
 
     /// All #SCH_ITEM objectss contained or intersecting the rule area in the previous update.

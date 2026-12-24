@@ -80,6 +80,7 @@ set( QA_PCBNEW_SRCS
     test_footprint_import_reconciler.cpp
     test_import_design_rules.cpp
     test_footprint_library_adapter.cpp
+    test_footprint_lib_table_reload.cpp
     test_footprint_load_save.cpp
     test_footprint_net_tie.cpp
     test_footprint_pad_fixup.cpp
@@ -89,6 +90,7 @@ set( QA_PCBNEW_SRCS
     test_footprint_transform_sync.cpp
     test_ref_suffix_split.cpp
     test_footprint_rescue_layer.cpp
+    test_board_net_settings_listener.cpp
     test_issue24735.cpp
     test_issue24901.cpp
     test_issue24967.cpp
@@ -96,12 +98,14 @@ set( QA_PCBNEW_SRCS
     test_issue25880.cpp
     test_issue26111.cpp
     test_issue25110_bezier_line_style.cpp
+    test_issue25474.cpp
     test_issue25521.cpp
     test_issue25621_via_flashing_contact_layer.cpp
     test_issue25650_collinear_arc.cpp
     test_fp_lib_load_save.cpp
     test_io_mgr.cpp
     test_ellipse_roundtrip.cpp
+    test_embedded_model_extractor.cpp
     test_custom_pad_primitive_roundtrip.cpp
     test_custom_property_roundtrip.cpp
     test_active_layer_update.cpp
@@ -128,6 +132,7 @@ set( QA_PCBNEW_SRCS
     test_custom_drc_diff_merge.cpp
     test_lib_table_diff_merge.cpp
     test_applier_helpers.cpp
+    test_fp_digest.cpp
     test_fp_lib_differ.cpp
     test_footprint_item_equality.cpp
     test_pad_setters.cpp
@@ -135,20 +140,25 @@ set( QA_PCBNEW_SRCS
     test_pad_tenting.cpp
     test_plot_edge_cuts_drill_marks.cpp
     test_plot_job_layers.cpp
+    test_plot_job_color_theme.cpp
     test_plot_pad_mask.cpp
     test_plot_footprint_scaled_text.cpp
     test_pcb_textbox.cpp
+    test_pcb_table.cpp
     test_prettifier.cpp
     test_pcb_render_settings.cpp
     test_libeval_compiler.cpp
     test_reference_image_load.cpp
     test_complex_padstack_export.cpp
     test_padstack_clone.cpp
+    test_padstack_equality.cpp
     test_gencad_export.cpp
     test_idf_export.cpp
     test_d356_export.cpp
     test_specctra_export.cpp
     test_step_model_color_transfer.cpp
+    test_step_export_embedded_alternates.cpp
+    test_step_export_degenerate_bspline.cpp
     test_board_netlist_updater_fpid_change.cpp
     test_board_netlist_updater_nested_groups.cpp
     test_netlist_group_instances.cpp
@@ -160,6 +170,7 @@ set( QA_PCBNEW_SRCS
     test_pcb_grid_helper.cpp
     test_save_load.cpp
     test_stacked_pin_netlist.cpp
+    test_teardrop_marker_commit.cpp
     test_teardrop_shorts.cpp
     test_teardrop_uuid.cpp
     test_tracks_cleaner.cpp
@@ -170,6 +181,7 @@ set( QA_PCBNEW_SRCS
     test_pns_tuning_path_through_pad.cpp
     test_pns_diff_pair_tuning_width.cpp
     test_pns_via_layer_span.cpp
+    test_pns_rule_sizes.cpp
     test_variant.cpp
     test_text_variable_resolution.cpp
     test_zone.cpp
@@ -199,6 +211,7 @@ set( QA_PCBNEW_SRCS
     drc/test_drc_backdrill_postmachining.cpp
     drc/test_drc_courtyard_invalid.cpp
     drc/test_drc_courtyard_overlap.cpp
+    drc/test_drc_courtyard_via_layers.cpp
     drc/test_drc_error_limit.cpp
     drc/test_footprint_courtyard_chaining.cpp
     drc/test_footprint_courtyard_index.cpp
@@ -219,6 +232,7 @@ set( QA_PCBNEW_SRCS
     drc/test_drc_skew.cpp
     drc/test_drc_component_classes.cpp
     drc/test_drc_incorrect_text_mirror.cpp
+    drc/test_drc_schematic_parity_issue25687.cpp
     drc/test_drc_text_var_issue24442.cpp
     drc/test_drc_starved_thermal.cpp
     drc/test_drc_orientation.cpp
@@ -240,6 +254,7 @@ set( QA_PCBNEW_SRCS
     drc/test_drc_via_dangling.cpp
     drc/test_drc_keepout_disallow.cpp
     drc/test_drc_netclass_literal.cpp
+    drc/test_drc_issue26076.cpp
     drc/test_drc_tuning_profiles.cpp
     drc/test_drc_creepage.cpp
     drc/test_drc_creepage_issue20480.cpp
@@ -260,6 +275,7 @@ set( QA_PCBNEW_SRCS
     drc/test_drc_creepage_issue24885.cpp
     drc/test_drc_creepage_issue25439.cpp
     drc/test_drc_creepage_issue25821.cpp
+    drc/test_drc_creepage_issue25458.cpp
     drc/test_drc_creepage_circle_prune.cpp
     drc/test_creepage_engine_parity.cpp
     drc/test_creepage_engine_incremental.cpp
@@ -287,6 +303,7 @@ set( QA_PCBNEW_SRCS
     pcb_io/altium/test_altium_pcb_import.cpp
     pcb_io/altium/test_altium_custom_pad_issue23933.cpp
     pcb_io/cadstar/test_cadstar_footprints.cpp
+    pcb_io/pcad/test_pcad_text_position.cpp
     pcb_io/eagle/test_eagle_board_import.cpp
     pcb_io/eagle/test_eagle_binary_import.cpp
     pcb_io/eagle/test_eagle_lbr_import.cpp
@@ -316,6 +333,7 @@ set( QA_PCBNEW_SRCS
     pcb_io/allegro/allegro_test_utils.cpp
     pcb_io/allegro/test_allegro_boards.cpp
     pcb_io/allegro/test_allegro_drill_spans.cpp
+    pcb_io/allegro/test_allegro_footprints.cpp
     pcb_io/allegro/test_allegro_import.cpp
     pcb_io/allegro/test_block_additional.cpp
 
@@ -344,6 +362,7 @@ set( QA_PCBNEW_SRCS
     constraints/test_constraint_ownership.cpp
     constraints/test_constraint_commit.cpp
     constraints/test_constraint_exclusions.cpp
+    constraints/test_constraint_mirror.cpp
     constraints/test_constraint_adapter.cpp
     constraints/test_constraint_serialization.cpp
     constraints/test_constraint_drag.cpp
@@ -514,7 +533,12 @@ set( PCBNEW_ZONE_TESTS
 
 # Allegro importer tests (~31s)
 set( PCBNEW_ALLEGRO_TESTS
-    "AllegroBlocks:AllegroBoards:AllegroImport:AllegroComprehensive:AllegroDrillSpans" )
+    "AllegroBlocks\
+:AllegroBoards\
+:AllegroImport\
+:AllegroComprehensive\
+:AllegroDrillSpans\
+:AllegroFootprints" )
 
 # Creepage DRC tests (~16s, heavily multi-threaded internally)
 set( PCBNEW_CREEPAGE_TESTS
@@ -611,6 +635,7 @@ set( PCBNEW_EXCLUDED_FROM_OTHER
 :!AllegroImport\
 :!AllegroComprehensive\
 :!AllegroDrillSpans\
+:!AllegroFootprints\
 :!CreepageHVvsGND\
 :!CreepageAroundSlotIssue20480\
 :!CreepagePerformanceIssue21482\

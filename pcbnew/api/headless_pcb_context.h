@@ -69,7 +69,7 @@ public:
 
     std::unique_ptr<BOARD_NETLIST_UPDATER> MakeNetlistUpdater() override;
 
-    void OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater ) override;
+    void OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool aInteractive = true ) override;
 
     API_UNDO_STACK* GetUndoStack() const override { return m_undoStack.get(); }
     bool RevertToSaved() override;

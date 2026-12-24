@@ -21,6 +21,7 @@
 #include <fmt/format.h>
 
 #include <api/api_handler_editor.h>
+#include <widgets/mdw_member_index.h>
 
 #include <api/api_enums.h>
 #include <api/api_job_registry.h>
@@ -36,6 +37,7 @@
 #include <wx/wx.h>
 
 using namespace kiapi::common::commands;
+using namespace kiapi::internal;
 
 
 API_HANDLER_EDITOR::API_HANDLER_EDITOR( EDA_BASE_FRAME* aFrame ) :
@@ -444,6 +446,8 @@ HANDLER_RESULT<RunActionResponse> API_HANDLER_EDITOR::handleRunAction( const HAN
 
     if( API_UNDO_STACK* stack = apiUndoStack() )
         stack->SetNextAttribution( aCtx.ClientName, std::nullopt );
+
+    MDW_SILENT_SAVE silent;
 
     if( toolMgr->RunAction( action, true ) )
     {

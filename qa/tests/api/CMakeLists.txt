@@ -17,6 +17,7 @@
 
 set( QA_API_SRCS
     test_api_module.cpp
+    test_api_annotation.cpp
     test_api_enums.cpp
     test_api_proto.cpp
     test_api_e2e.cpp
@@ -24,6 +25,7 @@ set( QA_API_SRCS
     test_api_handler_pcb.cpp
     test_api_server.cpp
     test_api_inprocess.cpp
+    test_api_pcb_annotation.cpp
     test_api_tasks.cpp
     test_api_jobs.cpp
     test_api_libraries.cpp

@@ -205,6 +205,8 @@ void WIDGET_DIFF_CANVAS::SetContextItems( const std::vector<KIGFX::VIEW_ITEM*>& 
         m_hasNativeContext = true;
     }
 
+    indexContextItems();
+
     buildRenderScene();
     rebuildOverlay();
 }
@@ -234,22 +236,15 @@ void WIDGET_DIFF_CANVAS::HighlightChange( std::optional<KIID_PATH> aChangeId )
         m_hoverBox->shown = false;
     }
 
-    if( focusKiid )
+    KIGFX::VIEW_ITEM* item = focusKiid ? findContextItem( *focusKiid ) : nullptr;
+
+    if( item )
     {
         const KICAD_DIFF::DIFF_COLOR_THEME theme;
+        const BOX2I                        bb = item->ViewBBox();
 
-        for( KIGFX::VIEW_ITEM* item : m_contextGroupItems )
+        if( bb.GetWidth() > 0 && bb.GetHeight() > 0 )
         {
-            EDA_ITEM* eda = dynamic_cast<EDA_ITEM*>( item );
-
-            if( !eda || getItemId( *eda ) != *focusKiid )
-                continue;
-
-            const BOX2I bb = item->ViewBBox();
-
-            if( bb.GetWidth() <= 0 || bb.GetHeight() <= 0 )
-                break;
-
             auto           catIt = m_itemCategories.find( item );
             KIGFX::COLOR4D base = catIt != m_itemCategories.end() ? KICAD_DIFF::ThemeColorFor( theme, catIt->second )
                                                                   : theme.modified;
@@ -259,11 +254,46 @@ void WIDGET_DIFF_CANVAS::HighlightChange( std::optional<KIID_PATH> aChangeId )
             m_highlightBox->bbox = bb;
             m_highlightBox->color = base;
             m_highlightBox->shown = true;
-            break;
         }
     }
 
     rebuildOverlay( /*aOverlayOnly=*/true );
+}
+
+
+std::optional<BOX2I> WIDGET_DIFF_CANVAS::ContextItemBBox( const KIID& aItemId ) const
+{
+    // The box the differ gives the newer item, where a view box can add a margin such as clearance
+    if( EDA_ITEM* item = dynamic_cast<EDA_ITEM*>( findContextItem( aItemId ) ) )
+        return item->GetBoundingBox();
+
+    return std::nullopt;
+}
+
+
+KIGFX::VIEW_ITEM* WIDGET_DIFF_CANVAS::findContextItem( const KIID& aItemId ) const
+{
+    auto it = m_contextItemsById.find( aItemId );
+    return it == m_contextItemsById.end() ? nullptr : it->second;
+}
+
+
+void WIDGET_DIFF_CANVAS::SetItemIdGetter( const ITEM_ID_GETTER& aGetter )
+{
+    m_itemIdGetter = aGetter;
+    indexContextItems();
+}
+
+
+void WIDGET_DIFF_CANVAS::indexContextItems()
+{
+    m_contextItemsById.clear();
+
+    for( KIGFX::VIEW_ITEM* item : m_contextGroupItems )
+    {
+        if( EDA_ITEM* eda = dynamic_cast<EDA_ITEM*>( item ) )
+            m_contextItemsById.try_emplace( getItemId( *eda ), item );
+    }
 }
 
 
@@ -332,6 +362,31 @@ void WIDGET_DIFF_CANVAS::SetHiddenChanges( std::set<KIID_PATH> aHidden )
 bool WIDGET_DIFF_CANVAS::IsChangeHidden( const KIID_PATH& aChangeId ) const
 {
     return m_hiddenChanges.count( aChangeId ) > 0;
+}
+
+
+void WIDGET_DIFF_CANVAS::SetSheetPath( KIID_PATH aSheetPath )
+{
+    if( m_sheetPath == aSheetPath )
+        return;
+
+    m_sheetPath = std::move( aSheetPath );
+    buildRenderScene();
+    rebuildOverlay();
+}
+
+
+bool WIDGET_DIFF_CANVAS::onSheet( const KIID_PATH& aChangeId ) const
+{
+    if( m_sheetPath.empty() )
+        return true;
+
+    KIID_PATH sheet = aChangeId;
+
+    if( !sheet.empty() )
+        sheet.pop_back();
+
+    return sheet == m_sheetPath;
 }
 
 
@@ -500,6 +555,23 @@ void WIDGET_DIFF_CANVAS::buildRenderScene()
 {
     m_renderScene = m_scene;
 
+    if( !m_sheetPath.empty() )
+    {
+        auto prune = [this]( std::vector<KICAD_DIFF::SCENE_SHAPE>& aShapes )
+        {
+            std::erase_if( aShapes,
+                           [this]( const KICAD_DIFF::SCENE_SHAPE& aShape )
+                           {
+                               return !onSheet( aShape.changeId );
+                           } );
+        };
+
+        prune( m_renderScene.addedShapes );
+        prune( m_renderScene.removedShapes );
+        prune( m_renderScene.modifiedShapes );
+        prune( m_renderScene.conflictShapes );
+    }
+
     if( !m_changeOutlinesShown )
     {
         m_renderScene.addedShapes.clear();
@@ -574,6 +646,9 @@ const KICAD_DIFF::SCENE_SHAPE* WIDGET_DIFF_CANVAS::shapeAt( const wxPoint& aScre
         {
             // Muted changes let clicks fall through to what is underneath.
             if( m_hiddenChanges.count( sIt->changeId ) > 0 )
+                continue;
+
+            if( !onSheet( sIt->changeId ) )
                 continue;
 
             if( sIt->bbox.Contains( VECTOR2I( KiROUND( doc.x ), KiROUND( doc.y ) ) ) )

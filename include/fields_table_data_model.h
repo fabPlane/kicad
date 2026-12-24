@@ -566,6 +566,16 @@ public:
     }
 
 
+    /// Every member of the row's group, including those a collapsed real parent row hides
+    const std::vector<ITEM_TYPE>& GetRowGroupItems( int aRow ) const
+    {
+        static const std::vector<ITEM_TYPE> empty;
+
+        wxCHECK( aRow >= 0 && aRow < (int) m_rows.size(), empty );
+        return m_rows[aRow].m_items;
+    }
+
+
     /**
      * Go through and revert all the fields in the row to their live values from the item (symbol/footprint/etc).
      *
@@ -738,6 +748,7 @@ public:
                     else if( ColIsComputed( aCol ) )
                     {
                         itemFieldValue = getFieldResolvedLiveValue( item, m_cols[aCol].m_fieldName );
+                        FinalizeTextVarExpansion( itemFieldValue, FOR_GUI );
                     }
                     // We have a field that contains both non-variable text and a variable
                     else if( IsGeneratedValue( itemFieldValue ) )
@@ -745,6 +756,7 @@ public:
                         // Resolve variables in the un-applied value using the parent symbol and instance
                         // data.
                         itemFieldValue = resolveTextVars( item, itemFieldValue );
+                        FinalizeTextVarExpansion( itemFieldValue, FOR_GUI );
                     }
                 }
 
@@ -889,7 +901,7 @@ protected:
                 continue;
 
             wxString value;
-            getStoredFieldValue( aItem, col.m_fieldName, value );
+            getEffectiveFieldValue( aItem, col.m_fieldName, value );
 
             // We want to match on things like DNP and Excluded from BOM when the
             // checkbox is checked
@@ -1035,8 +1047,8 @@ protected:
 
             wxString lh;
             wxString rh;
-            getStoredFieldValue( lhItem, fieldName, lh );
-            getStoredFieldValue( rhItem, fieldName, rh );
+            getEffectiveFieldValue( lhItem, fieldName, lh );
+            getEffectiveFieldValue( rhItem, fieldName, rh );
 
             // Normalize attributes so absent and explicitly false values group together, while
             // still honoring edits in the data store and effective values inherited from sheets.

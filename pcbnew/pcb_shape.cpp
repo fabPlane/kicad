@@ -113,6 +113,34 @@ static void transformPolyVertices( SHAPE_POLY_SET& aPoly, const TRANSFORM_TRS& a
 }
 
 
+static bool samePolyShape( const SHAPE_POLY_SET& aFirst, const SHAPE_POLY_SET& aSecond )
+{
+    if( aFirst.OutlineCount() != aSecond.OutlineCount() )
+        return false;
+
+    for( int ii = 0; ii < aFirst.OutlineCount(); ++ii )
+    {
+        const SHAPE_POLY_SET::POLYGON& first = aFirst.CPolygon( ii );
+        const SHAPE_POLY_SET::POLYGON& second = aSecond.CPolygon( ii );
+
+        if( first.size() != second.size() )
+            return false;
+
+        for( size_t jj = 0; jj < first.size(); ++jj )
+        {
+            // Points alone miss a flattened arc, whose sampled vertices stay put
+            if( first[jj].IsClosed() != second[jj].IsClosed() || first[jj] != second[jj]
+                || first[jj].CShapes() != second[jj].CShapes() || first[jj].CArcs() != second[jj].CArcs() )
+            {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+
 namespace
 {
 struct BOARD_ELLIPSE
@@ -457,33 +485,29 @@ void PCB_SHAPE::SetLayer( PCB_LAYER_ID aLayer )
 
 int PCB_SHAPE::GetSolderMaskExpansion() const
 {
-    int margin = 0;
+    const BOARD*       board = GetBoard();
+    std::optional<int> margin;
 
-    if( GetBoard() && GetBoard()->GetDesignSettings().m_DRCEngine
-        && GetBoard()->GetDesignSettings().m_DRCEngine->HasRulesForConstraintType( SOLDER_MASK_EXPANSION_CONSTRAINT ) )
+    if( board && board->GetDesignSettings().m_DRCEngine
+        && board->GetDesignSettings().m_DRCEngine->HasRulesForConstraintType( SOLDER_MASK_EXPANSION_CONSTRAINT ) )
     {
-        DRC_CONSTRAINT              constraint;
-        std::shared_ptr<DRC_ENGINE> drcEngine = GetBoard()->GetDesignSettings().m_DRCEngine;
-
-        constraint = drcEngine->EvalRules( SOLDER_MASK_EXPANSION_CONSTRAINT, this, nullptr, m_layer );
+        DRC_CONSTRAINT constraint = board->GetDesignSettings().m_DRCEngine->EvalRules( SOLDER_MASK_EXPANSION_CONSTRAINT,
+                                                                                       this, nullptr, m_layer );
 
         if( constraint.m_Value.HasOpt() )
             margin = constraint.m_Value.Opt();
     }
-    else if( m_solderMaskMargin.has_value() )
-    {
-        margin = m_solderMaskMargin.value();
-    }
-    else if( const BOARD* board = GetBoard() )
-    {
+
+    if( !margin.has_value() )
+        margin = m_solderMaskMargin;
+
+    if( !margin.has_value() && board )
         margin = board->GetDesignSettings().m_SolderMaskExpansion;
-    }
 
-    // Ensure the resulting mask opening has a non-negative size
-    if( margin < 0 && !IsSolidFill() )
-        margin = std::max( margin, -GetWidth() / 2 );
+    if( IsSolidFill() )
+        return margin.value_or( 0 );
 
-    return margin;
+    return std::max( margin.value_or( 0 ), -GetWidth() / 2 );
 }
 
 
@@ -937,6 +961,7 @@ void PCB_SHAPE::Flip( const VECTOR2I& aCentre, FLIP_DIRECTION aFlipDirection )
              || m_libShape == SHAPE_T::RECTANGLE || m_libShape == SHAPE_T::BEZIER || m_libShape == SHAPE_T::POLY ) )
     {
         const VECTOR2I libCenter = xform.InverseApply( aCentre );
+        bool           swappedLibEnds = false;
 
         auto mirrorPt =
                 [&]( VECTOR2I& p )
@@ -953,6 +978,7 @@ void PCB_SHAPE::Flip( const VECTOR2I& aCentre, FLIP_DIRECTION aFlipDirection )
             mirrorPt( m_libEnd );
             mirrorPt( m_libArcMid );
             std::swap( m_libStart, m_libEnd );
+            swappedLibEnds = true;
         }
         else
         {
@@ -972,6 +998,11 @@ void PCB_SHAPE::Flip( const VECTOR2I& aCentre, FLIP_DIRECTION aFlipDirection )
 
         SetLayer( GetFlippedLayer( GetLayer() ) );
         rebakeFromTransform( xform );
+
+        // Rebaking bypasses SetArcGeometry so the swap is flagged here
+        if( swappedLibEnds )
+            m_endsSwapped = true;
+
         return;
     }
 
@@ -1401,6 +1432,20 @@ SHAPE_POLY_SET PCB_SHAPE::GetLibraryPolyShape() const
     }
 
     return poly;
+}
+
+
+bool PCB_SHAPE::LibraryPolyMatchesBoard() const
+{
+    const FOOTPRINT* fp = transformFp();
+
+    if( !fp )
+        return false;
+
+    SHAPE_POLY_SET rebaked = m_libPoly;
+
+    transformPolyVertices( rebaked, fp->GetTransform(), false );
+    return samePolyShape( rebaked, GetPolyShape() );
 }
 
 
@@ -1970,6 +2015,9 @@ bool PCB_SHAPE::operator==( const PCB_SHAPE& aOther ) const
         return false;
 
     if( m_isKnockout != other.m_isKnockout )
+        return false;
+
+    if( m_proxyItem != other.m_proxyItem )
         return false;
 
     if( m_isLocked != other.m_isLocked )

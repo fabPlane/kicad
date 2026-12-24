@@ -60,6 +60,7 @@ class BOARD;
 class FOOTPRINT;
 class FOOTPRINT_COURTYARD_INDEX;
 class ZONE;
+class PCB_TEXT;
 class PCB_TRACK;
 class PCB_VIA;
 class PAD;
@@ -1092,9 +1093,11 @@ public:
      * @param aOutlines is the SHAPE_POLY_SET to fill in with items outline.
      * @param aRenderSettings is used to convert a SHAPE_SEGMENT when not a simple segment.
      * if not specified, a default setting will be used
+     * @param aFPTextFilter returns false for footprint texts and fields to leave out; ignored if empty.
      */
     void ConvertBrdLayerToPolygonalContours( PCB_LAYER_ID aLayer, SHAPE_POLY_SET& aOutlines,
-                                             KIGFX::RENDER_SETTINGS* aRenderSettings = nullptr ) const;
+                                             KIGFX::RENDER_SETTINGS* aRenderSettings = nullptr,
+                                             const std::function<bool( const PCB_TEXT& )>& aFPTextFilter = {} ) const;
 
     /**
      * Return the ID of a layer.
@@ -1392,6 +1395,9 @@ public:
      * Must be called after a Design Rules edit, or after reading a netlist (or editing
      * the list of nets)  Also this function removes the non existing nets in netclasses
      * and add net nets in default netclass (this happens after reading a netlist)
+     *
+     * Listeners hear OnBoardNetSettingsChanged only when something they display changed: a net's
+     * netclasses, or the name, priority, color or tuning profile of a netclass, or a net color.
      */
     void SynchronizeNetsAndNetClasses( bool aResetTrackAndViaSizes );
 
@@ -1792,9 +1798,9 @@ public:
     mutable std::shared_mutex                             m_CachesMutex;
     // These predicate caches are written per item-pair from every DRC worker thread, so they
     // carry their own internal sharded locks and are NOT covered by m_CachesMutex.
-    SHARDED_CACHE<PTR_PTR_CACHE_KEY, bool>                m_IntersectsCourtyardCache;
-    SHARDED_CACHE<PTR_PTR_CACHE_KEY, bool>                m_IntersectsFCourtyardCache;
-    SHARDED_CACHE<PTR_PTR_CACHE_KEY, bool>                m_IntersectsBCourtyardCache;
+    SHARDED_CACHE<PTR_PTR_LAYER_CACHE_KEY, bool>          m_IntersectsCourtyardCache;
+    SHARDED_CACHE<PTR_PTR_LAYER_CACHE_KEY, bool>          m_IntersectsFCourtyardCache;
+    SHARDED_CACHE<PTR_PTR_LAYER_CACHE_KEY, bool>          m_IntersectsBCourtyardCache;
     SHARDED_CACHE<PTR_PTR_LAYER_CACHE_KEY, bool>          m_IntersectsAreaCache;
     SHARDED_CACHE<PTR_PTR_LAYER_CACHE_KEY, bool>          m_IntersectsKeepoutCache;
     SHARDED_CACHE<PTR_PTR_LAYER_CACHE_KEY, bool>          m_EnclosedByAreaCache;
@@ -1956,6 +1962,23 @@ private:
 
     std::vector<BOARD_LISTENER*>              m_listeners;
 
+    /// What OnBoardNetSettingsChanged listeners display
+    struct NET_LISTENER_VIEW
+    {
+        /// Net code, name, chain and newline-joined constituent netclass names
+        std::vector<std::tuple<int, wxString, wxString, wxString>> nets;
+
+        /// Netclass name, priority, PCB color and tuning profile
+        std::vector<std::tuple<wxString, int, KIGFX::COLOR4D, wxString>> netclasses;
+
+        std::map<wxString, KIGFX::COLOR4D> netColors;
+
+        bool operator==( const NET_LISTENER_VIEW& aOther ) const = default;
+    };
+
+    /// The view listeners were last notified of
+    NET_LISTENER_VIEW m_notifiedNetView;
+
     bool                                      m_embedFonts;
 
     // Used for dummy boards, such as a footprint holder, where we don't want to make a copy
@@ -1968,4 +1991,42 @@ private:
     // Reactive text-variable dependency adapter. Installed as a listener during BOARD construction;
     // destructor order ensures it outlives no listener calls.
     std::unique_ptr<BOARD_TEXT_VAR_ADAPTER>   m_textVarAdapter;
+};
+
+
+/**
+ * Makes a board show a variant for the lifetime of the object, then restores the one it had.
+ */
+class SCOPED_BOARD_VARIANT
+{
+public:
+    SCOPED_BOARD_VARIANT( BOARD& aBoard, const wxString& aVariant ) :
+            m_board( aBoard ),
+            m_previous( aBoard.GetCurrentVariant() )
+    {
+        m_board.SetCurrentVariant( aVariant );
+    }
+
+    /// Leaves the board's variant as it is until Select is called
+    explicit SCOPED_BOARD_VARIANT( BOARD& aBoard ) :
+            m_board( aBoard ),
+            m_previous( aBoard.GetCurrentVariant() )
+    {
+    }
+
+    ~SCOPED_BOARD_VARIANT() { m_board.SetCurrentVariant( m_previous ); }
+
+    /// An empty name keeps the variant the board shows
+    void Select( const wxString& aVariant )
+    {
+        if( !aVariant.IsEmpty() )
+            m_board.SetCurrentVariant( aVariant );
+    }
+
+    SCOPED_BOARD_VARIANT( const SCOPED_BOARD_VARIANT& ) = delete;
+    SCOPED_BOARD_VARIANT& operator=( const SCOPED_BOARD_VARIANT& ) = delete;
+
+private:
+    BOARD&   m_board;
+    wxString m_previous;
 };
