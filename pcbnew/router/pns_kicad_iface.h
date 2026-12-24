@@ -35,6 +35,7 @@ class ROUTER_PREVIEW_ITEM;
 
 class BOARD;
 class BOARD_COMMIT;
+class BOARD_CONNECTED_ITEM;
 class PCB_TEXT;
 class PCB_DISPLAY_OPTIONS;
 class PCB_TOOL_BASE;
@@ -81,8 +82,8 @@ public:
     void UpdateItem( PNS::ITEM* aItem ) override;
     void RemoveItem( PNS::ITEM* aItem ) override;
     void Commit() override {}
-    bool ImportSizes( PNS::SIZES_SETTINGS& aSizes, PNS::ITEM* aStartItem, PNS::NET_HANDLE aNet,
-                      VECTOR2D aStartPosition ) override;
+    bool ImportSizes( PNS::SIZES_SETTINGS& aSizes, PNS::ITEM* aStartItem, int aLayer,
+                      PNS::NET_HANDLE aNet, VECTOR2D aStartPosition ) override;
     int StackupHeight( int aFirstLayer, int aSecondLayer ) const override;
 
     int GetNetCode( PNS::NET_HANDLE aNet ) const override { return -1; }
@@ -111,12 +112,15 @@ public:
                                std::set<PNS::ITEM*>& aItems ) const override;
     bool TouchesCopperZone( const PNS::ITEM* aItem ) const override;
 
-    void SetStartLayerFromPCBNew( PCB_LAYER_ID aLayer );
-    void SetStartLayerFromPNS( int aLayer ) { m_startLayer = aLayer; }
-
     PNS_LAYER_RANGE SetLayersFromPCBNew( PCB_LAYER_ID aStartLayer, PCB_LAYER_ID aEndLayer );
 
     virtual PNS::NODE* GetWorld() const override { return m_world; };
+
+    /**
+     * @return true if the board has not changed since the world was synced from it, apart from
+     *         router commits the world already holds.
+     */
+    bool IsWorldInSync() const;
 
     BOARD* GetBoard() const { return m_board; }
 
@@ -141,14 +145,22 @@ protected:
     bool syncGraphicalItem( PNS::NODE* aWorld, PCB_SHAPE* aItem );
     bool syncZone( PNS::NODE* aWorld, ZONE* aZone, SHAPE_POLY_SET* aBoardOutline );
     bool syncBarcode( PNS::NODE* aWorld, PCB_BARCODE* aBarcode );
-    bool inheritTrackWidthAndDpGap( PNS::ITEM* aItem, const VECTOR2I& aStartPosition, int* aInheritedWidth, int *aInheritedGap );
+    bool inheritTrackWidthAndDpGap( PNS::ITEM* aItem, const VECTOR2I& aStartPosition, int aLayer,
+                                    int* aInheritedWidth, int* aInheritedGap );
     std::vector<LENGTH_DELAY_CALCULATION_ITEM> getLengthDelayCalculationItems( const PNS::ITEM_SET& aLine,
                                                                                const NETCLASS*      aNetClass ) const;
 
 protected:
     PNS::NODE* m_world;
     BOARD*     m_board;
-    int        m_startLayer; // The starting layer, in PNS layer coordinates
+    int        m_syncedTimeStamp = -1;
+
+private:
+    const std::vector<BOARD_CONNECTED_ITEM*>& boardConnectedItems( BOARD_CONNECTED_ITEM* aItem ) const;
+
+    // The leading ratline asks on every mouse move while the board itself does not change
+    mutable std::unordered_map<const BOARD_ITEM*, std::vector<BOARD_CONNECTED_ITEM*>> m_boardConnectedCache;
+    mutable int                                                                     m_boardConnectedStamp = 0;
 };
 
 class PNS_KICAD_IFACE : public PNS_KICAD_IFACE_BASE

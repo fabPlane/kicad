@@ -42,6 +42,7 @@ class CN_CONNECTIVITY_ALGO;
 class CN_EDGE;
 class BOARD;
 class BOARD_COMMIT;
+class COMMIT;
 class BOARD_CONNECTED_ITEM;
 class BOARD_ITEM;
 class ZONE;
@@ -95,6 +96,12 @@ public:
      * Build the connectivity database for the board aBoard.
      */
     bool Build( BOARD* aBoard, PROGRESS_REPORTER* aReporter = nullptr );
+
+    /**
+     * @return true if the last board build was cancelled, leaving zone islands unindexed and
+     *         connections unsearched until the next build.
+     */
+    bool IsBuildCancelled() const { return m_buildCancelled; }
 
     /**
      * Build the connectivity database for a set of items aItems.
@@ -156,9 +163,10 @@ public:
     /**
      * Fill the isolate islands list for each layer of each zone.  Isolated islands are individual
      * polygons in a zone fill that don't connect to a net.
+     * @param aCommit is used to save the undo state of vias whose net follows the new fills
      */
     void FillIsolatedIslandsMap( std::map<ZONE*, std::map<PCB_LAYER_ID, ISOLATED_ISLANDS>>& aMap,
-                                 bool aConnectivityAlreadyRebuilt = false );
+                                 bool aConnectivityAlreadyRebuilt = false, COMMIT* aCommit = nullptr );
 
     /**
      * Update the ratsnest for the board.
@@ -300,6 +308,8 @@ private:
 
     /// Used to suppress ratsnest calculations on dynamic ratsnests
     bool                            m_skipRatsnestUpdate;
+
+    bool                            m_buildCancelled = false;
 
     KISPINLOCK                      m_lock;
 

@@ -383,8 +383,6 @@ public:
      */
     bool SelectionContains( const VECTOR2I& aPoint ) const;
 
-    SELECTION_MODE GetSelectionMode() const { return m_selectionMode; }
-
 protected:
     KIGFX::PCB_VIEW* view() const
     {
@@ -420,6 +418,9 @@ protected:
 
     SELECTION& selection() override { return m_selection; }
 
+    /// Return true when the double-click was handled by entering a group or selecting a table row.
+    bool selectOnDoubleClick( const TOOL_EVENT& aEvent );
+
 private:
     /**
      * Select the generated table row under a point, when the table itself is what is selected.
@@ -443,9 +444,9 @@ private:
      * @param aClientFilter a callback to allow tool- or action-specific filtering.
      * @return whether or not the selection is empty.
      */
-    bool selectPoint( const VECTOR2I& aWhere, bool aOnDrag = false,
-                      bool* aSelectionCancelledFlag = nullptr,
-                      CLIENT_SELECTION_FILTER aClientFilter = nullptr );
+    virtual bool selectPoint( const VECTOR2I& aWhere, bool aOnDrag = false,
+                              bool* aSelectionCancelledFlag = nullptr,
+                              CLIENT_SELECTION_FILTER aClientFilter = nullptr );
 
     /// What one point collection needs beyond the point, and the one count it reports back.
     struct POINT_COLLECT
@@ -671,8 +672,6 @@ private:
 
     PCB_GROUP*               m_enteredGroup;         ///< If non-null, selections are limited to members of this group
     KIGFX::VIEW_GROUP        m_enteredGroupOverlay;  ///< Overlay for the entered group's frame.
-
-    SELECTION_MODE           m_selectionMode;        ///< Current selection mode
 
     bool                     m_lockedItemsFiltered;
 

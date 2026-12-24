@@ -1600,16 +1600,23 @@ void RENDER_3D_OPENGL::generateComplexHoles( float aPlatingThickness3d, float aU
     if( !m_boardAdapter.GetBoard() )
         return;
 
-    if( m_boardAdapter.GetHoleCount() <= 0 && m_boardAdapter.GetViaCount() <= 0 )
+    const unsigned int viaCount = m_boardAdapter.GetViaCount();
+
+    if( m_boardAdapter.GetHoleCount() == 0 && viaCount == 0 )
         return;
 
     if( !m_boardAdapter.m_Cfg->m_Render.show_plated_barrels )
         return;
 
-    float        averageDiameter = m_boardAdapter.GetAverageViaHoleDiameter();
-    unsigned int averageSegCount = m_boardAdapter.GetCircleSegmentCount( averageDiameter );
-    unsigned int trianglesEstimate = averageSegCount * 8 * m_boardAdapter.GetViaCount();
-    auto         triangles = std::make_shared<TRIANGLE_DISPLAY_LIST>( trianglesEstimate );
+    unsigned int trianglesEstimate = 0;
+
+    if( viaCount > 0 )
+    {
+        const float averageDiameter = m_boardAdapter.GetAverageViaHoleDiameter();
+        trianglesEstimate = m_boardAdapter.GetCircleSegmentCount( averageDiameter ) * 8 * viaCount;
+    }
+
+    auto triangles = std::make_shared<TRIANGLE_DISPLAY_LIST>( trianglesEstimate );
 
     const BOARD_STACKUP& stackup = m_boardAdapter.GetBoard()->GetStackupOrDefault();
     LSEQ                 cuStack = m_boardAdapter.GetBoard()->GetEnabledLayers().CuStack();
@@ -1832,11 +1839,11 @@ void RENDER_3D_OPENGL::generateSimplePlatedHoleShells( int aPlatingThickness, fl
         }
     }
 
-    tht_outer_holes_poly.BooleanSubtract( tht_inner_holes_poly );
-    tht_outer_holes_poly.BooleanSubtract( m_antiBoardPolys );
-
     tht_outer_holes_poly.BooleanAdd( capped_outer_vias_poly );
     tht_inner_holes_poly.BooleanAdd( capped_inner_vias_poly );
+
+    tht_outer_holes_poly.BooleanSubtract( tht_inner_holes_poly );
+    tht_outer_holes_poly.BooleanSubtract( m_antiBoardPolys );
 
     CONTAINER_2D holesContainer;
 

@@ -23,7 +23,11 @@
 #ifndef SCH_IO_KICAD_SEXPR_H_
 #define SCH_IO_KICAD_SEXPR_H_
 
+#include <atomic>
+#include <filesystem>
+#include <map>
 #include <memory>
+#include <optional>
 #include <sch_io/sch_io.h>
 #include <sch_io/sch_io_mgr.h>
 #include <sch_file_versions.h>
@@ -139,6 +143,11 @@ public:
 
     void LeakCacheAtExit() override { m_leakCacheAtExit = true; }
 
+    /// Stops a symbol folder load between files, and drops what it had read so the next load reads it all
+    void CancelLoad() override { m_loadCancelled.store( true ); }
+
+    void ResumeLoad() noexcept override { m_loadCancelled.store( false ); }
+
     void GetAvailableSymbolFields( std::vector<wxString>& aNames ) override;
     void GetDefaultSymbolFields( std::vector<wxString>& aNames ) override;
 
@@ -149,12 +158,16 @@ public:
                                                      int aFileVersion = SEXPR_SCHEMATIC_FILE_VERSION );
     static void FormatLibSymbol( LIB_SYMBOL* aPart, OUTPUTFORMATTER& aFormatter );
 
+    /// Each schematic file this loader opened, with its write time taken just before the open
+    const std::map<wxString, std::filesystem::file_time_type>& FileTimesAtOpen() const { return m_fileTimesAtOpen; }
+
 private:
     void loadHierarchy( const SCH_SHEET_PATH& aParentSheetPath, SCH_SHEET* aSheet );
     void loadFile( const wxString& aFileName, SCH_SHEET* aSheet );
 
     void saveSymbol( SCH_SYMBOL* aSymbol, const SCHEMATIC& aSchematic,
-                     const SCH_SHEET_LIST& aSheetList, bool aForClipboard,
+                     const SCH_SHEET_LIST& aSheetList,
+                     const std::optional<SCH_SHEET_PATH>& aOrdinalPath, bool aForClipboard,
                      const SCH_SHEET_PATH* aRelativePath = nullptr );
     void saveField( SCH_FIELD* aField );
     void saveBitmap( const SCH_BITMAP& aBitmap );
@@ -189,10 +202,12 @@ protected:
                                                 ///< calls, enabling screen reuse across top-level
                                                 ///< sheets that share sub-sheet files.
     SCH_SHEET_PATH          m_currentSheetPath;
+    std::map<wxString, std::filesystem::file_time_type> m_fileTimesAtOpen;
     SCHEMATIC*              m_schematic = nullptr;  ///< init() reads this before assigning it.
     OUTPUTFORMATTER*        m_out;              ///< The formatter for saving SCH_SCREEN objects.
     SCH_IO_KICAD_SEXPR_LIB_CACHE* m_cache;
     bool                    m_leakCacheAtExit = false;
+    std::atomic<bool>       m_loadCancelled = false;
 
     /// initialize PLUGIN like a constructor would.
     void init( SCHEMATIC* aSchematic, const std::map<std::string, UTF8>* aProperties = nullptr );

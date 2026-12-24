@@ -104,11 +104,11 @@ BOOST_AUTO_TEST_CASE( DirectoriesRenamedCorrectly )
     fs::path destPath = m_tempDir / "myproject";
     fs::create_directories( destPath );
 
-    PROJECT_TEMPLATE tmpl( KI_TEST::ToWxPath( templatePath ) );
+    PROJECT_TEMPLATE tmpl( FromFsPath( templatePath ) );
 
     // GetDestinationFiles expects a wxFileName with the project file path
     wxFileName newProjectPath;
-    newProjectPath.SetPath( KI_TEST::ToWxPath( destPath ) );
+    newProjectPath.SetPath( FromFsPath( destPath ) );
     newProjectPath.SetName( wxS( "myproject" ) );
     newProjectPath.SetExt( wxS( "kicad_pro" ) );
 
@@ -154,11 +154,11 @@ BOOST_AUTO_TEST_CASE( CreateProjectRenamesDirectories )
     fs::path destPath = m_tempDir / "newproject";
     fs::create_directories( destPath );
 
-    PROJECT_TEMPLATE tmpl( KI_TEST::ToWxPath( templatePath ) );
+    PROJECT_TEMPLATE tmpl( FromFsPath( templatePath ) );
 
     // CreateProject expects a wxFileName with the project file path (including extension)
     wxFileName newProjectPath;
-    newProjectPath.SetPath( KI_TEST::ToWxPath( destPath ) );
+    newProjectPath.SetPath( FromFsPath( destPath ) );
     newProjectPath.SetName( wxS( "newproject" ) );
     newProjectPath.SetExt( wxS( "kicad_pro" ) );
 
@@ -176,6 +176,28 @@ BOOST_AUTO_TEST_CASE( CreateProjectRenamesDirectories )
 }
 
 
+// Regression test for https://gitlab.com/kicad/code/kicad/-/issues/25250
+BOOST_AUTO_TEST_CASE( DestinationPathComponentMatchingTemplateIsKept )
+{
+    CreateTemplateStructure( "probe", {}, { "probe.kicad_pro" } );
+
+    fs::path destPath = m_tempDir / "out" / "probe" / "test";
+
+    PROJECT_TEMPLATE tmpl( FromFsPath( m_tempDir / "probe" ) );
+
+    wxFileName newProjectPath;
+    newProjectPath.SetPath( FromFsPath( destPath ) );
+    newProjectPath.SetName( wxS( "test" ) );
+    newProjectPath.SetExt( wxS( "kicad_pro" ) );
+
+    std::vector<wxFileName> destFiles;
+    tmpl.GetDestinationFiles( newProjectPath, destFiles );
+
+    BOOST_REQUIRE_EQUAL( destFiles.size(), 1u );
+    BOOST_CHECK_EQUAL( destFiles[0].GetFullPath(), FromFsPath( destPath / "test.kicad_pro" ) );
+}
+
+
 BOOST_AUTO_TEST_CASE( ExactMatchDirectoryRenamed )
 {
     // Test that a directory exactly matching the template name is renamed
@@ -186,11 +208,11 @@ BOOST_AUTO_TEST_CASE( ExactMatchDirectoryRenamed )
     fs::path destPath = m_tempDir / "finalproject";
     fs::create_directories( destPath );
 
-    PROJECT_TEMPLATE tmpl( KI_TEST::ToWxPath( templatePath ) );
+    PROJECT_TEMPLATE tmpl( FromFsPath( templatePath ) );
 
     // GetDestinationFiles expects a wxFileName with the project file path
     wxFileName newProjectPath;
-    newProjectPath.SetPath( KI_TEST::ToWxPath( destPath ) );
+    newProjectPath.SetPath( FromFsPath( destPath ) );
     newProjectPath.SetName( wxS( "finalproject" ) );
     newProjectPath.SetExt( wxS( "kicad_pro" ) );
 
@@ -233,7 +255,7 @@ BOOST_AUTO_TEST_CASE( TemplateWithoutMetaDirSetsErrorTitle )
     f << "{}";
     f.close();
 
-    PROJECT_TEMPLATE tmpl( KI_TEST::ToWxPath( noMetaPath ) );
+    PROJECT_TEMPLATE tmpl( FromFsPath( noMetaPath ) );
 
     wxString* title = tmpl.GetTitle();
     BOOST_REQUIRE( title != nullptr );
@@ -256,7 +278,7 @@ BOOST_AUTO_TEST_CASE( TemplateWithMetaDirButNoInfoHtml )
     f << "{}";
     f.close();
 
-    PROJECT_TEMPLATE tmpl( KI_TEST::ToWxPath( tmplPath ) );
+    PROJECT_TEMPLATE tmpl( FromFsPath( tmplPath ) );
 
     wxString* title = tmpl.GetTitle();
     BOOST_REQUIRE( title != nullptr );
@@ -270,7 +292,7 @@ BOOST_AUTO_TEST_CASE( TemplateWithMetaDirButNoInfoHtml )
 // directory and yield a directory that PROJECT_TEMPLATE can load as a valid template.
 BOOST_AUTO_TEST_CASE( EnsureDefaultTemplateSeedsBaseDir )
 {
-    wxString   baseDir = KI_TEST::ToWxPath( m_tempDir / "default_seed" );
+    wxString   baseDir = FromFsPath( m_tempDir / "default_seed" );
     wxFileName seeded = EnsureDefaultProjectTemplate( baseDir );
 
     BOOST_REQUIRE_MESSAGE( seeded.IsOk(), "Seeding the default template should succeed" );
@@ -298,7 +320,7 @@ BOOST_AUTO_TEST_CASE( EnsureDefaultTemplateSeedsBaseDir )
 
 BOOST_AUTO_TEST_CASE( ProjectCreatedFromDefaultTemplateLoads )
 {
-    wxString   baseDir = KI_TEST::ToWxPath( m_tempDir / "default_load" );
+    wxString   baseDir = FromFsPath( m_tempDir / "default_load" );
     wxFileName seeded = EnsureDefaultProjectTemplate( baseDir );
 
     BOOST_REQUIRE( seeded.IsOk() );
@@ -309,7 +331,7 @@ BOOST_AUTO_TEST_CASE( ProjectCreatedFromDefaultTemplateLoads )
     PROJECT_TEMPLATE tmpl( seeded.GetPath() );
 
     wxFileName newProjectPath;
-    newProjectPath.SetPath( KI_TEST::ToWxPath( destPath ) );
+    newProjectPath.SetPath( FromFsPath( destPath ) );
     newProjectPath.SetName( wxS( "fromdefault" ) );
     newProjectPath.SetExt( wxS( "kicad_pro" ) );
 
@@ -337,7 +359,7 @@ BOOST_AUTO_TEST_CASE( EnsureDefaultTemplateRejectsEmptyBaseDir )
 // Calling EnsureDefaultProjectTemplate twice must be idempotent and not clobber existing content.
 BOOST_AUTO_TEST_CASE( EnsureDefaultTemplateIsIdempotent )
 {
-    wxString baseDir = KI_TEST::ToWxPath( m_tempDir / "default_idempotent" );
+    wxString baseDir = FromFsPath( m_tempDir / "default_idempotent" );
 
     wxFileName first = EnsureDefaultProjectTemplate( baseDir );
     BOOST_REQUIRE( first.IsOk() );
@@ -380,10 +402,10 @@ BOOST_AUTO_TEST_CASE( ReadOnlyTemplateProducesWritableProject )
                          fs::perm_options::remove );
     }
 
-    PROJECT_TEMPLATE tmpl( KI_TEST::ToWxPath( templatePath ) );
+    PROJECT_TEMPLATE tmpl( FromFsPath( templatePath ) );
 
     wxFileName newProjectPath;
-    newProjectPath.SetPath( KI_TEST::ToWxPath( destPath ) );
+    newProjectPath.SetPath( FromFsPath( destPath ) );
     newProjectPath.SetName( wxS( "rwproject" ) );
     newProjectPath.SetExt( wxS( "kicad_pro" ) );
 
@@ -402,7 +424,7 @@ BOOST_AUTO_TEST_CASE( ReadOnlyTemplateProducesWritableProject )
 
     for( const fs::path& file : projectFiles )
     {
-        wxFileName fn( KI_TEST::ToWxPath( file ) );
+        wxFileName fn( FromFsPath( file ) );
 
         BOOST_REQUIRE_MESSAGE( fn.FileExists(), file.string() + " was not created" );
         BOOST_CHECK_MESSAGE( fn.IsFileWritable(), file.string() + " is read only" );

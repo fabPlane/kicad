@@ -238,10 +238,11 @@ wxString LIB_SYMBOL::GetShownKeyWords( RESOLUTION_CONTEXT aContext, int aDepth )
     std::function<bool( wxString* )> libSymbolResolver =
             [&]( wxString* token ) -> bool
             {
-                return ResolveTextVar( token, aDepth + 1 );
+                return ResolveTextVar( token, aDepth );
             };
 
     text = ResolveTextVars( text, &libSymbolResolver, aDepth );
+    FinalizeTextVarExpansion( text, aContext );
 
     return text;
 }
@@ -330,6 +331,7 @@ LIB_SYMBOL::LIB_SYMBOL( const LIB_SYMBOL& aSymbol, LEGACY_SYMBOL_LIB* aLibrary, 
     m_lastModDate = aSymbol.m_lastModDate;
     m_options = aSymbol.m_options;
     m_libId = aSymbol.m_libId;
+    m_sourceLibId = aSymbol.m_sourceLibId;
     m_keyWords = aSymbol.m_keyWords;
 
     m_jumperPinGroups = aSymbol.m_jumperPinGroups;
@@ -667,6 +669,7 @@ const LIB_SYMBOL& LIB_SYMBOL::operator=( const LIB_SYMBOL& aSymbol )
     m_lastModDate = aSymbol.m_lastModDate;
     m_options = aSymbol.m_options;
     m_libId = aSymbol.m_libId;
+    m_sourceLibId = aSymbol.m_sourceLibId;
     m_keyWords = aSymbol.m_keyWords;
 
     m_jumperPinGroups = aSymbol.m_jumperPinGroups;
@@ -1012,6 +1015,7 @@ std::unique_ptr<LIB_SYMBOL> LIB_SYMBOL::Flatten() const
         // Now apply this symbol's overrides (the original "this" symbol)
         retv->m_name = m_name;
         retv->SetLibId( m_libId );
+        retv->SetSourceLibId( m_sourceLibId );
 
         // Overwrite parent's mandatory fields for fields which are defined in this.
         for( FIELD_T fieldId : MANDATORY_FIELDS )
@@ -2681,11 +2685,12 @@ int LIB_SYMBOL::Compare( const LIB_SYMBOL& aRhs, int aCompareFlags, REPORTER* aR
             return retv;
     }
 
-    // Make sure shapes are sorted. No need with fields or pins as those are matched by id/name and number.
+    // Make sure shapes are sorted.  No need with fields as those are matched by id/name.  Pins are
+    // paired one to one below, because jumper pins can share a number.
 
     std::set<const SCH_ITEM*, SCH_ITEM::cmp_items> aShapes;
     std::set<const SCH_FIELD*>                     aFields;
-    std::set<const SCH_PIN*>                       aPins;
+    std::vector<const SCH_PIN*>                    aPins;
 
     for( auto it = m_drawings.begin(); it != m_drawings.end(); ++it )
     {
@@ -2694,12 +2699,12 @@ int LIB_SYMBOL::Compare( const LIB_SYMBOL& aRhs, int aCompareFlags, REPORTER* aR
         else if( it->Type() == SCH_FIELD_T )
             aFields.insert( static_cast<const SCH_FIELD*>( &( *it ) ) );
         else if( it->Type() == SCH_PIN_T )
-            aPins.insert( static_cast<const SCH_PIN*>( &( *it ) ) );
+            aPins.push_back( static_cast<const SCH_PIN*>( &( *it ) ) );
     }
 
     std::set<const SCH_ITEM*, SCH_ITEM::cmp_items> bShapes;
     std::set<const SCH_FIELD*>                     bFields;
-    std::set<const SCH_PIN*>                       bPins;
+    std::vector<const SCH_PIN*>                    bPins;
 
     for( auto it = aRhs.m_drawings.begin(); it != aRhs.m_drawings.end(); ++it )
     {
@@ -2708,8 +2713,14 @@ int LIB_SYMBOL::Compare( const LIB_SYMBOL& aRhs, int aCompareFlags, REPORTER* aR
         else if( it->Type() == SCH_FIELD_T )
             bFields.insert( static_cast<const SCH_FIELD*>( &( *it ) ) );
         else if( it->Type() == SCH_PIN_T )
-            bPins.insert( static_cast<const SCH_PIN*>( &( *it ) ) );
+            bPins.push_back( static_cast<const SCH_PIN*>( &( *it ) ) );
     }
+
+    // Pairing a pin consumes it, so the order the pins are visited in decides the outcome when
+    // several share a number.  Sort them into a canonical order, and keep a vector so that two
+    // identical pins both survive.
+    std::stable_sort( aPins.begin(), aPins.end(), SCH_ITEM::cmp_items() );
+    std::stable_sort( bPins.begin(), bPins.end(), SCH_ITEM::cmp_items() );
 
     if( int tmp = static_cast<int>( aShapes.size() - bShapes.size() ) )
     {
@@ -2736,9 +2747,40 @@ int LIB_SYMBOL::Compare( const LIB_SYMBOL& aRhs, int aCompareFlags, REPORTER* aR
         }
     }
 
+    // Jumper pins share a number, so pair each pin with an unused pin of that number and prefer one
+    // which matches.  Each pass claims its own pins, or two pins could both take the same one.
+    auto findPin = [aCompareFlags]( const LIB_SYMBOL& aSource, const SCH_PIN* aPin,
+                                    std::unordered_set<const SCH_PIN*>& aUsed ) -> const SCH_PIN*
+    {
+        const SCH_PIN* found = nullptr;
+
+        for( const SCH_PIN* candidate : aSource.GetGraphicalPins( aPin->GetUnit(), aPin->GetBodyStyle() ) )
+        {
+            if( candidate->GetNumber() != aPin->GetNumber() || aUsed.count( candidate ) )
+                continue;
+
+            if( static_cast<const SCH_ITEM*>( aPin )->compare( *candidate, aCompareFlags ) == 0 )
+            {
+                found = candidate;
+                break;
+            }
+
+            if( !found )
+                found = candidate;
+        }
+
+        if( found )
+            aUsed.insert( found );
+
+        return found;
+    };
+
+    std::unordered_set<const SCH_PIN*> usedAPins;
+    std::unordered_set<const SCH_PIN*> usedBPins;
+
     for( const SCH_PIN* aPin : aPins )
     {
-        const SCH_PIN* bPin = aRhs.GetPin( aPin->GetNumber(), aPin->GetUnit(), aPin->GetBodyStyle() );
+        const SCH_PIN* bPin = findPin( aRhs, aPin, usedBPins );
 
         if( !bPin )
         {
@@ -2763,9 +2805,7 @@ int LIB_SYMBOL::Compare( const LIB_SYMBOL& aRhs, int aCompareFlags, REPORTER* aR
 
     for( const SCH_PIN* bPin : bPins )
     {
-        const SCH_PIN* aPin = GetPin( bPin->GetNumber(), bPin->GetUnit(), bPin->GetBodyStyle() );
-
-        if( !aPin )
+        if( !findPin( *this, bPin, usedAPins ) )
         {
             retv = 1;
             REPORT( wxString::Format( _( "Missing pin in schematic symbol: %s." ), ITEM_DESC( bPin ) ) );

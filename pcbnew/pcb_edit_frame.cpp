@@ -62,6 +62,7 @@
 #include <pcb_layer_box_selector.h>
 #include <footprint_edit_frame.h>
 #include <dialog_find.h>
+#include <embedded_model_extractor.h>
 #include <dialogs/dialog_find_by_properties.h>
 #include <dialogs/dialog_footprint_fields_table.h>
 #include <dialog_footprint_properties.h>
@@ -94,6 +95,8 @@
 #include <project/project_local_settings.h>
 #include <settings/common_settings.h>
 #include <settings/settings_manager.h>
+#include <widgets/mdw_library_notice.h>
+#include <widgets/mdw_status_pill.h>
 #include <local_history.h>
 #include <tool/tool_manager.h>
 #include <tool/tool_dispatcher.h>
@@ -644,6 +647,15 @@ PCB_EDIT_FRAME::PCB_EDIT_FRAME( KIWAY* aKiway, wxWindow* aParent ) :
         m_eventCounterTimer->Start( 1000 );
     }
 
+    if( GetStatusBar() )
+    {
+        m_workspacePill = new MDW_STATUS_PILL( GetStatusBar() );
+        m_workspacePill->PlaceInStatusBar( 7 );
+        UpdateWorkspacePill();
+    }
+
+    m_libraryUpdates = WatchTeamLibraryUpdates( this );
+
     m_acceptedExts.emplace( FILEEXT::KiCadPcbFileExtension, &PCB_ACTIONS::ddAppendBoard );
     m_acceptedExts.emplace( FILEEXT::LegacyPcbFileExtension, &PCB_ACTIONS::ddAppendBoard );
     m_acceptedExts.emplace( wxS( "dxf" ), &PCB_ACTIONS::ddImportGraphics );
@@ -1184,6 +1196,12 @@ void PCB_EDIT_FRAME::setupUIConditions()
                 return GetUndoCommandCount() > 0;
             };
 
+    auto hasEmbedded3DModels =
+            [this]( const SELECTION& aSel )
+            {
+                return EMBEDDED_MODEL_EXTRACTOR::HasEmbeddedModels( *GetBoard() );
+            };
+
     auto groupWithDesignBlockLink =
             [] ( const SELECTION& aSel )
             {
@@ -1518,6 +1536,7 @@ void PCB_EDIT_FRAME::setupUIConditions()
     mgr->SetConditions( PCB_ACTIONS::drawZoneCutout,  ENABLE( singleZoneCond ) );
     mgr->SetConditions( PCB_ACTIONS::drawSimilarZone, ENABLE( singleZoneCond ) );
     mgr->SetConditions( PCB_ACTIONS::zoneMerge,       ENABLE( zoneMergeCond ) );
+    mgr->SetConditions( PCB_ACTIONS::extract3DModels, ENABLE( hasEmbedded3DModels ) );
 
     mgr->SetConditions( ACTIONS::selectSetRect,       CHECK( cond.CurrentTool( ACTIONS::selectionTool ) ) );
     mgr->SetConditions( ACTIONS::selectSetLasso,      CHECK( cond.CurrentTool( ACTIONS::selectionTool ) ) );
@@ -2000,7 +2019,7 @@ void PCB_EDIT_FRAME::RefreshProjectSettings()
 
                 if( item->Type() == PCB_PAD_T )
                 {
-                    if( settings->m_Display.m_PadClearance )
+                    if( settings->m_ViewersDisplay.m_PadClearance )
                         flags |= KIGFX::REPAINT;
                 }
 
@@ -2244,6 +2263,10 @@ void PCB_EDIT_FRAME::SetActiveLayer( PCB_LAYER_ID aLayer, bool aForceRedraw )
 
 void PCB_EDIT_FRAME::OnBoardLoaded()
 {
+    std::string sheetPath;
+    Kiway().ExpressMail( FRAME_SCH, MAIL_SCH_GET_CURRENT_SHEET, sheetPath, this );
+    SetLastSchematicSheetPath( KIID_PATH( wxString::FromUTF8( sheetPath ) ) );
+
     wxFileName fn( GetBoard()->GetFileName() );
 
     ENUM_MAP<PCB_LAYER_ID>& layerEnum = ENUM_MAP<PCB_LAYER_ID>::Instance();
@@ -2352,7 +2375,7 @@ void PCB_EDIT_FRAME::OnBoardLoaded()
 
     // Sync the net inspector now we have connectivity calculated
     if( m_netInspectorPanel )
-        m_netInspectorPanel->OnBoardChanged();
+        m_netInspectorPanel->OnBoardChanged( true );
 
     // Display the loaded board:
     Zoom_Automatique( false );
@@ -2456,6 +2479,15 @@ void PCB_EDIT_FRAME::SetLastPath( LAST_PATH_TYPE aType, const wxString& aLastPat
 }
 
 
+bool PCB_EDIT_FRAME::HandleApiRequest( const std::string& aRequest, std::string& aResponse )
+{
+    if( !m_apiHandler )
+        return false;
+
+    return m_apiHandler->HandleInternalApiRequest( aRequest, aResponse );
+}
+
+
 void PCB_EDIT_FRAME::OnModify()
 {
     PCB_BASE_FRAME::OnModify();
@@ -2513,6 +2545,20 @@ void PCB_EDIT_FRAME::HardRedraw()
     std::vector<MSG_PANEL_ITEM> msg_list;
     GetBoard()->GetMsgPanelInfo( this, msg_list );
     SetMsgPanel( msg_list );
+}
+
+
+void PCB_EDIT_FRAME::UpdateWorkspacePill()
+{
+    if( !m_workspacePill )
+        return;
+
+    m_workspacePill->TrackProject( Prj().GetProjectFullName(),
+                                   Pgm().MdwFrameworkOrNull() != nullptr,
+                                   [this]()
+                                   {
+                                       return GetBoard()->GetFileName();
+                                   } );
 }
 
 
@@ -2874,6 +2920,7 @@ void PCB_EDIT_FRAME::CommonSettingsChanged( int aFlags )
 {
     PCB_BASE_EDIT_FRAME::CommonSettingsChanged( aFlags );
     m_appearancePanel->CommonSettingsChanged( aFlags );
+    UpdateWorkspacePill();
 
     PrepareLayerIndicator();
 
@@ -2925,6 +2972,9 @@ void PCB_EDIT_FRAME::recompileDesignRules()
 void PCB_EDIT_FRAME::ThemeChanged()
 {
     PCB_BASE_EDIT_FRAME::ThemeChanged();
+
+    // Toolbars reset their bitmaps after this, so restore the layer pair indicator afterwards
+    CallAfter( [this]() { PrepareLayerIndicator( true ); } );
 }
 
 

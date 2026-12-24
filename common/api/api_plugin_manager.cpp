@@ -23,6 +23,7 @@
 #include <algorithm>
 
 #include <env_vars.h>
+#include <common.h>
 #include <fmt/format.h>
 #include <wx/dir.h>
 #include <wx/log.h>
@@ -135,8 +136,29 @@ static void reportPluginLoadMessage( REPORTER* aReporter, const wxString& aPlugi
 }
 
 
+static wxString combineOutputStreams( const wxString& aOutput, const wxString& aError )
+{
+    wxString output = aOutput;
+    output.Trim();
+    output.Trim( false );
+
+    wxString error = aError;
+    error.Trim();
+    error.Trim( false );
+
+    if( output.IsEmpty() )
+        return error;
+
+    if( error.IsEmpty() )
+        return output;
+
+    output << '\n' << error;
+    return output;
+}
+
+
 static void reportPluginActionResult( REPORTER* aReporter, const wxString& aActionName,
-                                      int aRetVal, const wxString& aError )
+                                      int aRetVal, const wxString& aOutput, const wxString& aError )
 {
     wxString trimmedError = aError;
     trimmedError.Trim();
@@ -148,8 +170,10 @@ static void reportPluginActionResult( REPORTER* aReporter, const wxString& aActi
         error.SetTitle( wxString::Format( _( "Plugin action '%s'" ), aActionName ) );
         error.SetDescription( wxString::Format( _( "exited with code %d" ), aRetVal ) );
 
-        if( !trimmedError.IsEmpty() )
-            error.SetDebugText( trimmedError );
+        wxString detail = combineOutputStreams( aOutput, aError );
+
+        if( !detail.IsEmpty() )
+            error.SetDebugText( detail );
 
         if( aReporter )
             aReporter->Report( error );
@@ -158,6 +182,18 @@ static void reportPluginActionResult( REPORTER* aReporter, const wxString& aActi
     {
         reportPluginActionMessage( aReporter, aActionName, trimmedError );
     }
+}
+
+
+static wxString getPluginPlatformName()
+{
+#if defined( _WIN32 )
+    return wxS( "windows" );
+#elif defined( __APPLE__ )
+    return wxS( "macos" );
+#else
+    return wxS( "linux" );
+#endif
 }
 
 
@@ -280,7 +316,7 @@ void API_PLUGIN_MANAGER::ReloadPlugins( std::optional<wxString> aDirectoryToScan
         const ENV_VAR_MAP& env = Pgm().GetLocalEnvVariables();
 
         if( std::optional<wxString> v = ENV_VAR::GetVersionedEnvVarValue( env, wxT( "3RD_PARTY" ) ) )
-            thirdPartyPath = *v;
+            thirdPartyPath = ExpandEnvVarSubstitutions( *v, nullptr );
         else
             thirdPartyPath = PATHS::GetDefault3rdPartyPath();
 
@@ -478,7 +514,24 @@ int API_PLUGIN_MANAGER::doInvokeAction( const wxString& aIdentifier,
         return -1;
     }
 
-    wxFileName pluginFile( action->entrypoint );
+    wxString entrypoint = action->entrypoint;
+
+    if( !action->platform_entrypoints.empty() )
+    {
+        const wxString platform = getPluginPlatformName();
+        auto it = action->platform_entrypoints.find( platform );
+
+        if( it == action->platform_entrypoints.end() )
+        {
+            reportPluginActionMessage( aReporter.get(), action->name,
+                                       _( "no entrypoint for this platform" ) );
+            return -1;
+        }
+
+        entrypoint = it->second;
+    }
+
+    wxFileName pluginFile( entrypoint );
     pluginFile.MakeAbsolute( plugin.BasePath() );
     pluginFile.Normalize( wxPATH_NORM_ABSOLUTE | wxPATH_NORM_SHORTCUT | wxPATH_NORM_DOTS
                           | wxPATH_NORM_TILDE, plugin.BasePath() );
@@ -555,7 +608,7 @@ int API_PLUGIN_MANAGER::doInvokeAction( const wxString& aIdentifier,
             wxString* stdoutSink = aStdout ? aStdout : &stdOut;
             wxString* stderrSink = aStderr ? aStderr : &stdErr;
             int ret = manager.ExecuteSync( pyArgs, stdoutSink, stderrSink, &env );
-            reportPluginActionResult( aReporter.get(), action->name, ret, *stderrSink );
+            reportPluginActionResult( aReporter.get(), action->name, ret, *stdoutSink, *stderrSink );
             return ret;
         }
 
@@ -569,7 +622,7 @@ int API_PLUGIN_MANAGER::doInvokeAction( const wxString& aIdentifier,
                     if( !aError.IsEmpty() )
                         wxLogTrace( traceApi, wxString::Format( "Manager: action stderr: %s", aError ) );
 
-                    reportPluginActionResult( aReporter.get(), actionName, aRetVal, aError );
+                    reportPluginActionResult( aReporter.get(), actionName, aRetVal, aOutput, aError );
                 },
                 &env, true );
 
@@ -652,11 +705,13 @@ int API_PLUGIN_MANAGER::doInvokeAction( const wxString& aIdentifier,
 
             pidOrRetCode = wxExecute( cmd, out, err, wxEXEC_BLOCK, &env );
 
+            wxString stdOut;
+
+            for( const wxString& line : out )
+                stdOut << line << "\n";
+
             if( aStdout )
-            {
-                for( const wxString& line : out )
-                    *aStdout << line << "\n";
-            }
+                *aStdout << stdOut;
 
             wxString stdErr;
 
@@ -666,7 +721,7 @@ int API_PLUGIN_MANAGER::doInvokeAction( const wxString& aIdentifier,
             if( aStderr )
                 *aStderr = stdErr;
 
-            reportPluginActionResult( aReporter.get(), action->name, pidOrRetCode, stdErr );
+            reportPluginActionResult( aReporter.get(), action->name, pidOrRetCode, stdOut, stdErr );
             return pidOrRetCode;
         }
         else
@@ -682,7 +737,7 @@ int API_PLUGIN_MANAGER::doInvokeAction( const wxString& aIdentifier,
                             wxLogTrace( traceApi,
                                         wxString::Format( "Manager: action stderr: %s", aError ) );
 
-                        reportPluginActionResult( aReporter.get(), actionName, aRetVal, aError );
+                        reportPluginActionResult( aReporter.get(), actionName, aRetVal, aOutput, aError );
                     } );
 
             process->Redirect();
@@ -950,8 +1005,7 @@ void API_PLUGIN_MANAGER::processNextJob( wxCommandEvent& aEvent )
 
                     if( aRetVal != 0 )
                     {
-                        wxString error = aError;
-                        error.Trim().Trim( false );
+                        wxString error = combineOutputStreams( aOutput, aError );
 
                         if( error.IsEmpty() )
                             error = wxString::Format( _( "error code %d" ), aRetVal );
@@ -1048,8 +1102,7 @@ void API_PLUGIN_MANAGER::processNextJob( wxCommandEvent& aEvent )
 
                     if( aRetVal != 0 )
                     {
-                        wxString error = aError;
-                        error.Trim().Trim( false );
+                        wxString error = combineOutputStreams( aOutput, aError );
 
                         if( error.IsEmpty() )
                             error = wxString::Format( _( "error code %d" ), aRetVal );
@@ -1161,8 +1214,7 @@ void API_PLUGIN_MANAGER::processNextJob( wxCommandEvent& aEvent )
 
                     if( aRetVal != 0 )
                     {
-                        wxString error = aError;
-                        error.Trim().Trim( false );
+                        wxString error = combineOutputStreams( aOutput, aError );
 
                         if( error.IsEmpty() )
                             error = wxString::Format( _( "error code %d" ), aRetVal );

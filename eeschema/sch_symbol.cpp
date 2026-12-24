@@ -973,9 +973,16 @@ bool SCH_SYMBOL::Deserialize( const kiapi::schematic::types::SchematicSymbolInst
         SetSchSymbolLibraryName( wxEmptyString );
 
     SetPassthroughMode( FromProtoEnum<SCH_SYMBOL::PASSTHROUGH_MODE>( aSymbol.passthrough() ) );
-    SetOrientationProp( FromProtoEnum<SYMBOL_ORIENTATION_PROP>( aSymbol.transform().orientation() ) );
-    SetMirrorX( aSymbol.transform().mirror_x() );
-    SetMirrorY( aSymbol.transform().mirror_y() );
+    // The mirror flags are not independent matrix bits, so applying them separately loses 180 + mirror X.
+    int orientation = FromProtoEnum<SYMBOL_ORIENTATION_PROP>( aSymbol.transform().orientation() );
+
+    if( aSymbol.transform().mirror_x() )
+        orientation |= SYM_MIRROR_X;
+
+    if( aSymbol.transform().mirror_y() )
+        orientation |= SYM_MIRROR_Y;
+
+    SetOrientation( orientation );
 
     // Generally clients should not send symbols without definitions, but if they do as an update for
     // an existing symbol, it's better to skip deserialization than delete the existing definition,
@@ -2392,13 +2399,18 @@ const wxString SCH_SYMBOL::GetValue( const SCH_SHEET_PATH* aInstance, RESOLUTION
         auto resolve =
                 [&]( const wxString& aText ) -> wxString
                 {
+                    int depth = 0;
+
                     std::function<bool( wxString* )> resolver =
                             [&]( wxString* token ) -> bool
                             {
-                                return ResolveTextVar( aInstance, token, aVariantName, 1 );
+                                return ResolveTextVar( aInstance, token, aVariantName, depth );
                             };
 
-                    return ExpandTextVars( aText, &resolver, aContext );
+                    wxString result = ResolveTextVars( aText, &resolver, depth );
+                    FinalizeTextVarExpansion( result, aContext );
+
+                    return result;
                 };
 
         if( variant->m_Fields.contains( fieldName ) )
@@ -3251,6 +3263,12 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token, c
         }
     }
 
+    LIB_SYMBOL*   altSymbol = GetVariantLibSymbol( aVariantName, *aPath );
+    const SYMBOL* effectiveLibSymbol = this;
+
+    if( altSymbol )
+        effectiveLibSymbol = altSymbol;
+
     if( token->IsSameAs( wxT( "FOOTPRINT_LIBRARY" ) ) )
     {
         wxString footprint = GetFootprintFieldText( aPath, INTERNAL, aVariantName );
@@ -3289,32 +3307,32 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token, c
     }
     else if( token->IsSameAs( wxT( "SYMBOL_LIBRARY" ) ) )
     {
-        *token = m_lib_id.GetUniStringLibNickname();
+        *token = effectiveLibSymbol->GetLibId().GetUniStringLibNickname();
         return true;
     }
     else if( token->IsSameAs( wxT( "SYMBOL_NAME" ) ) )
     {
-        *token = m_lib_id.GetUniStringLibItemName();
+        *token = effectiveLibSymbol->GetLibId().GetUniStringLibItemName();
         return true;
     }
     else if( token->IsSameAs( wxT( "SYMBOL_DESCRIPTION" ) ) )
     {
-        *token = GetShownDescription( INTERNAL, aDepth + 1 );
+        *token = effectiveLibSymbol->GetShownDescription( INTERNAL, aDepth + 1 );
         return true;
     }
     else if( token->IsSameAs( wxT( "SYMBOL_KEYWORDS" ) ) )
     {
-        *token = GetShownKeyWords( INTERNAL, aDepth + 1 );
+        *token = effectiveLibSymbol->GetShownKeyWords( INTERNAL, aDepth + 1 );
         return true;
     }
     else if( token->IsSameAs( wxT( "SYMBOL_IS_POWER" ) ) )
     {
-        *token = this->IsPower() ? wxString( wxS( "Power Symbol" ) ) : wxString( "" );
+        *token = effectiveLibSymbol->IsPower() ? wxString( wxS( "Power Symbol" ) ) : wxString( "" );
         return true;
     }
     else if( token->IsSameAs( wxT( "SYMBOL_IS_LOCAL_POWER" ) ) )
     {
-        *token = this->IsLocalPower() ? wxString( wxS( "Local Power Symbol" ) ) : wxString( "" );
+        *token = effectiveLibSymbol->IsLocalPower() ? wxString( wxS( "Local Power Symbol" ) ) : wxString( "" );
         return true;
     }
     else if( token->IsSameAs( wxT( "EXCLUDE_FROM_BOM" ) ) )
@@ -3387,22 +3405,41 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token, c
         bool isUnitFunction = token->StartsWith( wxT( "UNIT(" ) );
 
         // First, try to find the pin in the current unit (for backward compatibility)
-        // For REFERENCE/SHORT_REFERENCE/UNIT functions, always search all pins to find which unit the pin belongs to
         std::vector<const SCH_PIN*> pinsToSearch;
-        std::vector<const SCH_PIN*> altPinsToSearch;
+        std::vector<const SCH_PIN*> secondaryPinsToSearch;
 
+        // For REFERENCE/SHORT_REFERENCE/UNIT functions, always search all pins to find which unit the pin belongs to
         if( isReferenceFunction || isShortReferenceFunction || isUnitFunction )
         {
-            for( SCH_PIN* pin : GetAllLibPins() )
-                pinsToSearch.push_back( pin );
+            if( altSymbol )
+            {
+                for( SCH_PIN* pin : altSymbol->GetGraphicalPins( ALL_UNITS, ALL_BODY_STYLES ) )
+                    pinsToSearch.push_back( pin );
+            }
+            else
+            {
+                for( SCH_PIN* pin : GetAllLibPins() )
+                    pinsToSearch.push_back( pin );
+            }
         }
         else
         {
-            for( const SCH_PIN* pin : GetPins( aPath ) )
-                pinsToSearch.push_back( pin );
+            if( altSymbol )
+            {
+                for( SCH_PIN* pin : altSymbol->GetGraphicalPins( GetUnitSelection( aPath ), ALL_BODY_STYLES ) )
+                    pinsToSearch.push_back( pin );
 
-            for( SCH_PIN* pin : GetAllLibPins() )
-                altPinsToSearch.push_back( pin );
+                for( SCH_PIN* pin : altSymbol->GetGraphicalPins( ALL_UNITS, ALL_BODY_STYLES ) )
+                    secondaryPinsToSearch.push_back( pin );
+            }
+            else
+            {
+                for( const SCH_PIN* pin : GetPins( aPath ) )
+                    pinsToSearch.push_back( pin );
+
+                for( SCH_PIN* pin : GetAllLibPins() )
+                    secondaryPinsToSearch.push_back( pin );
+            }
         }
 
         for( const SCH_PIN* pin : pinsToSearch )
@@ -3475,7 +3512,7 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token, c
         }
 
         // If pin not found in current unit, search all units (auto-resolution)
-        for( const SCH_PIN* pin : altPinsToSearch )
+        for( const SCH_PIN* pin : secondaryPinsToSearch )
         {
             if( pin->GetNumber() == pinNumber )
             {

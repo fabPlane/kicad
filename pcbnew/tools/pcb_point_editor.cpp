@@ -342,8 +342,8 @@ public:
 
         // Neither is a corner the caller can place. The centre moves the whole rectangle and
         // the radius rounds it, both read from the shape as it stands
-        aPoints.Point( RECT_CENTER ).SetDrivesWholeShape();
-        aPoints.Point( RECT_RADIUS ).SetDrivesWholeShape();
+        aPoints.Point( RECT_CENTER ).SetRole( POINT_ROLE::WHOLE_SHAPE );
+        aPoints.Point( RECT_RADIUS ).SetRole( POINT_ROLE::WHOLE_SHAPE );
 
         aPoints.AddLine( aPoints.Point( RECT_TOP_LEFT ), aPoints.Point( RECT_TOP_RIGHT ) );
         aPoints.Line( RECT_TOP ).SetRelation(
@@ -1397,6 +1397,25 @@ private:
 
 
 /**
+ * Write the feature points a block drag moved onto the dimension.
+ *
+ * A frame carries the whole displacement so far, not the step since the last one, so the new
+ * position is read from the handle and never added to the dimension as an offset.
+ */
+static void writeDimensionFeaturePoints( PCB_DIMENSION_BASE& aDimension, const std::vector<EDIT_POINT*>& aMoved,
+                                         const EDIT_POINTS& aPoints )
+{
+    for( const EDIT_POINT* moved : aMoved )
+    {
+        if( moved == &aPoints.Point( DIM_START ) )
+            aDimension.SetStart( moved->GetPosition() );
+        else if( moved == &aPoints.Point( DIM_END ) )
+            aDimension.SetEnd( moved->GetPosition() );
+    }
+}
+
+
+/**
  * This covers both aligned and the orthogonal sub-type
  */
 class ALIGNED_DIMENSION_POINT_EDIT_BEHAVIOR : public POINT_EDIT_BEHAVIOR
@@ -1416,6 +1435,10 @@ public:
 
         aPoints.Point( DIM_START ).SetSnapConstraint( ALL_LAYERS );
         aPoints.Point( DIM_END ).SetSnapConstraint( ALL_LAYERS );
+
+        aPoints.Point( DIM_TEXT ).SetRole( POINT_ROLE::DERIVED );
+        aPoints.Point( DIM_CROSSBARSTART ).SetRole( POINT_ROLE::DERIVED );
+        aPoints.Point( DIM_CROSSBAREND ).SetRole( POINT_ROLE::DERIVED );
 
         if( m_dimension.Type() == PCB_DIM_ALIGNED_T )
         {
@@ -1463,6 +1486,29 @@ public:
 
         // No constraint
         return aEditedPoint.GetPosition();
+    }
+
+    void ApplyBlockDisplacement( const std::vector<EDIT_POINT*>& aMoved, EDIT_POINTS& aPoints, COMMIT& aCommit,
+                                 std::vector<EDA_ITEM*>& aUpdatedItems ) override
+    {
+        CHECK_POINT_COUNT( aPoints, DIM_ALIGNED_MAX );
+
+        // Both feature points have to be written between the updater reading the crossbar and
+        // putting the text back, or moving the pair drags the text along a ratio twice
+        DIM_ALIGNED_TEXT_UPDATER textPositionUpdater( m_dimension );
+
+        writeDimensionFeaturePoints( m_dimension, aMoved, aPoints );
+
+        m_dimension.Update();
+
+        aPoints.Point( DIM_CROSSBARSTART )
+                .SetRelation(
+                        EDIT_RELATION::PointOnLine( aPoints.Point( DIM_CROSSBARSTART ), aPoints.Point( DIM_START ) ) );
+        aPoints.Point( DIM_CROSSBAREND )
+                .SetRelation(
+                        EDIT_RELATION::PointOnLine( aPoints.Point( DIM_CROSSBAREND ), aPoints.Point( DIM_END ) ) );
+
+        textPositionUpdater.UpdateTextAfterChange();
     }
 
 private:
@@ -1682,9 +1728,11 @@ public:
                 .SetRelation( EDIT_RELATION::PointOnLine( aPoints.Point( DIM_START ),
                                                           aPoints.Point( DIM_END ) ) );
         aPoints.Point( DIM_KNEE ).SetSnapConstraint( IGNORE_SNAPS );
+        aPoints.Point( DIM_KNEE ).SetRole( POINT_ROLE::DERIVED );
 
         aPoints.Point( DIM_TEXT ).SetRelation( EDIT_RELATION::Angle45( aPoints.Point( DIM_KNEE ) ) );
         aPoints.Point( DIM_TEXT ).SetSnapConstraint( IGNORE_SNAPS );
+        aPoints.Point( DIM_TEXT ).SetRole( POINT_ROLE::DERIVED );
     }
 
     bool UpdatePoints( EDIT_POINTS& aPoints ) override
@@ -1754,6 +1802,25 @@ public:
         return std::nullopt;
     }
 
+    void ApplyBlockDisplacement( const std::vector<EDIT_POINT*>& aMoved, EDIT_POINTS& aPoints, COMMIT& aCommit,
+                                 std::vector<EDA_ITEM*>& aUpdatedItems ) override
+    {
+        CHECK_POINT_COUNT( aPoints, DIM_RADIAL_MAX );
+
+        // The text follows the knee, so measuring it once across both writes is what carries
+        // the text when the pair moves
+        VECTOR2I oldKnee = m_dimension.GetKnee();
+
+        writeDimensionFeaturePoints( m_dimension, aMoved, aPoints );
+
+        m_dimension.Update();
+        m_dimension.SetTextPos( m_dimension.GetTextPos() + ( m_dimension.GetKnee() - oldKnee ) );
+        m_dimension.Update();
+
+        aPoints.Point( DIM_KNEE )
+                .SetRelation( EDIT_RELATION::PointOnLine( aPoints.Point( DIM_START ), aPoints.Point( DIM_END ) ) );
+    }
+
 private:
     PCB_DIM_RADIAL& m_dimension;
 };
@@ -1777,6 +1844,7 @@ public:
 
         aPoints.Point( DIM_TEXT ).SetRelation( EDIT_RELATION::Angle45( aPoints.Point( DIM_END ) ) );
         aPoints.Point( DIM_TEXT ).SetSnapConstraint( IGNORE_SNAPS );
+        aPoints.Point( DIM_TEXT ).SetRole( POINT_ROLE::DERIVED );
     }
 
     bool UpdatePoints( EDIT_POINTS& aPoints ) override
@@ -2109,7 +2177,6 @@ PCB_POINT_EDITOR::PCB_POINT_EDITOR() :
         m_altConstrainer( VECTOR2I( 0, 0 ) ),
         m_inPointEditorTool( false ),
         m_angleSnapPos( VECTOR2I( 0, 0 ) ),
-        m_stickyDisplacement( VECTOR2I( 0, 0 ) ),
         m_angleSnapActive( false ),
         m_blockHoveredPoint( nullptr ),
         m_blockHoveredOwner( nullptr )
@@ -2151,7 +2218,6 @@ void PCB_POINT_EDITOR::Reset( RESET_REASON aReason )
     m_altConstraint.reset();
     getViewControls()->SetAutoPan( false );
     m_angleSnapActive = false;
-    m_stickyDisplacement = VECTOR2I( 0, 0 );
 }
 
 
@@ -3338,22 +3404,19 @@ BLOCK_DRAG_SESSION::FRAME_RESULT BLOCK_DRAG_SESSION::applyFrame( const VECTOR2I&
         EDA_ITEM* parent = targetPoints->GetParent();
         aUpdated.push_back( parent );
 
+        std::vector<EDIT_POINT*> moved;
+
         for( const auto& [key, origin] : m_origins )
         {
             if( key.Parent() != parent->m_Uuid )
                 continue;
 
-            if( EDIT_POINT* moved = key.Resolve( *targetPoints ) )
-            {
-                behavior->UpdateItem( *moved, *targetPoints, m_commit, aUpdated );
-
-                // A polygon rebuilds its whole outline from the point list, so it has just
-                // taken every picked handle with it. Calling it again per handle repeats
-                // the same work, which is quadratic in the number of points picked
-                if( behavior->UpdateItemAppliesAllPoints() )
-                    break;
-            }
+            if( EDIT_POINT* point = key.Resolve( *targetPoints ) )
+                moved.push_back( point );
         }
+
+        if( !moved.empty() )
+            behavior->ApplyBlockDisplacement( moved, *targetPoints, m_commit, aUpdated );
     }
 
     VECTOR2I frameStep = aDelta - m_appliedDelta;
@@ -4726,6 +4789,8 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
         return 0;
 
     PCB_SHAPE* graphicItem = dynamic_cast<PCB_SHAPE*>( item );
+    bool       isPoly = item->Type() == PCB_ZONE_T
+                        || ( item->Type() == PCB_SHAPE_T && graphicItem->GetShape() == SHAPE_T::POLY );
 
     // Only add the angle_item if we are editing a polygon or zone
     if( m_editPoints && ( item->Type() == PCB_ZONE_T || ( graphicItem && graphicItem->GetShape() == SHAPE_T::POLY ) ) )
@@ -4749,7 +4814,7 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
     setEditedPoint( nullptr );
     updateEditedPoint( aEvent );
     bool inDrag = false;
-    bool isConstrained = false;
+    std::optional<LEADER_MODE> appliedMode;
     bool haveSnapLineDirections = false;
 
     auto updateSnapLineDirections = [&]()
@@ -4974,19 +5039,21 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
 
                 clones.emplace_back( clone );
                 grid.AddConstructionItems( { clone }, false, true );
-
-                updateSnapLineDirections();
+                appliedMode.reset();
             }
 
             EDIT_LINE* line = dynamic_cast<EDIT_LINE*>( m_editedPoint );
             bool       ctrlHeld = evt->Modifier( MD_CTRL );
 
-            bool need_constraint = ( Is45Limited() || Is90Limited() ) && !ctrlHeld;
+            LEADER_MODE effectiveMode = ctrlHeld ? LEADER_MODE::DIRECT : GetAngleSnapMode();
+            bool        need_constraint = effectiveMode != LEADER_MODE::DIRECT;
+            double      snapStep = effectiveMode == LEADER_MODE::DEG90 ? 90.0 : 45.0;
 
-            if( isConstrained != need_constraint )
+            if( appliedMode != effectiveMode )
             {
                 setAltConstraint( need_constraint );
-                isConstrained = need_constraint;
+                appliedMode = effectiveMode;
+                m_angleSnapActive = false;
                 updateSnapLineDirections();
             }
 
@@ -4994,7 +5061,7 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
             {
                 VECTOR2I origin = m_altConstraint ? m_altConstrainer.GetPosition()
                                                   : m_original.GetPosition();
-                grid.SetAngleRestriction( origin, Is45Limited() ? 45.0 : 90.0 );
+                grid.SetAngleRestriction( origin, snapStep );
             }
             else
             {
@@ -5003,37 +5070,10 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
 
             // For polygon lines, Ctrl temporarily toggles between CONVERGING and FIXED_LENGTH modes
 
-            if( line )
+            if( line && isPoly )
             {
-                bool isPoly = false;
-
-                switch( item->Type() )
-                {
-                case PCB_ZONE_T:
-                    isPoly = true;
-                    break;
-
-                case PCB_SHAPE_T:
-                    isPoly = static_cast<PCB_SHAPE*>( item )->GetShape() == SHAPE_T::POLY;
-                    break;
-
-                default:
-                    break;
-                }
-
-                if( isPoly )
-                {
-                    POLYGON_EDGE_DRAG_POLICY* policy = line->GetDragPolicy();
-
-                    if( policy )
-                    {
-                        POLYGON_LINE_MODE targetMode = ctrlHeld ? POLYGON_LINE_MODE::FIXED_LENGTH
-                                                                : POLYGON_LINE_MODE::CONVERGING;
-
-                        if( policy->GetMode() != targetMode )
-                            policy->SetMode( targetMode );
-                    }
-                }
+                if( POLYGON_EDGE_DRAG_POLICY* policy = line->GetDragPolicy() )
+                    policy->SetMode( ctrlHeld ? POLYGON_LINE_MODE::FIXED_LENGTH : POLYGON_LINE_MODE::CONVERGING );
             }
 
             // Keep point inside of limits with some padding
@@ -5118,10 +5158,9 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
 
             if( m_angleSnapActive )
             {
-                m_stickyDisplacement = evt->Position() - m_angleSnapPos;
                 int stickyLimit = KiROUND( getView()->ToWorld( 5 ) );
 
-                if( m_stickyDisplacement.EuclideanNorm() > stickyLimit || evt->Modifier( MD_SHIFT ) )
+                if( ( evt->Position() - m_angleSnapPos ).EuclideanNorm() > stickyLimit || evt->Modifier( MD_SHIFT ) )
                 {
                     m_angleSnapActive = false;
                 }
@@ -5131,24 +5170,21 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
                 }
             }
 
-            bool isFreePolygon =
-                    item->Type() == PCB_ZONE_T
-                    || ( item->Type() == PCB_SHAPE_T && static_cast<PCB_SHAPE*>( item )->GetShape() == SHAPE_T::POLY );
-
-            if( isFreePolygon && !m_angleSnapActive && m_editPoints->PointsSize() > 2 && !evt->Modifier( MD_SHIFT ) )
+            if( need_constraint && isPoly && !m_angleSnapActive && m_editPoints->PointsSize() > 2
+                && !evt->Modifier( MD_SHIFT ) )
             {
                 int idx = getEditedPointIndex();
 
                 if( idx != wxNOT_FOUND )
                 {
-                    int prevIdx = ( idx + m_editPoints->PointsSize() - 1 ) % m_editPoints->PointsSize();
-                    int nextIdx = ( idx + 1 ) % m_editPoints->PointsSize();
+                    int prevIdx = m_editPoints->IsContourStart( idx ) ? m_editPoints->GetContourEndIdx( idx ) : idx - 1;
+                    int nextIdx = m_editPoints->IsContourEnd( idx ) ? m_editPoints->GetContourStartIdx( idx ) : idx + 1;
                     VECTOR2I prev = m_editPoints->Point( prevIdx ).GetPosition();
                     VECTOR2I next = m_editPoints->Point( nextIdx ).GetPosition();
                     SEG      segA( pos, prev );
                     SEG      segB( pos, next );
                     double   ang = segA.Angle( segB ).AsDegrees();
-                    double   snapAng = 45.0 * std::round( ang / 45.0 );
+                    double   snapAng = snapStep * std::round( ang / snapStep );
 
                     if( std::abs( ang - snapAng ) < 2.0 )
                     {
@@ -5168,7 +5204,6 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
                         {
                             m_angleSnapPos = snapped;
                             m_angleSnapActive = true;
-                            m_stickyDisplacement = evt->Position() - m_angleSnapPos;
                             pos = m_angleSnapPos;
                         }
                     }
@@ -5179,9 +5214,7 @@ int PCB_POINT_EDITOR::OnSelectionChange( const TOOL_EVENT& aEvent )
             std::vector<VECTOR2I> stationarySelfPoints;
             std::vector<SEG>      stationarySelfSegments;
 
-            if( item->Type() == PCB_ZONE_T
-                || ( item->Type() == PCB_SHAPE_T
-                     && static_cast<PCB_SHAPE*>( item )->GetShape() == SHAPE_T::POLY ) )
+            if( isPoly )
             {
                 const EDIT_LINE* editedLine = dynamic_cast<const EDIT_LINE*>( m_editedPoint );
 
@@ -5638,9 +5671,10 @@ void PCB_POINT_EDITOR::updateItem( BOARD_COMMIT& aCommit )
         groupBehavior && BoardHasConstraints( board() ) )
     {
         // A group edit writes its own shapes, so the neighbours still need re-solving
-        std::vector<PCB_SHAPE*> modified;
+        const std::vector<PCB_SHAPE*>& shapes = groupBehavior->GetShapes();
+        std::vector<PCB_SHAPE*>        modified;
 
-        ReSolveShapeClustersHoldingEdited( board(), groupBehavior->GetShapes(), &modified,
+        ReSolveShapeClustersHoldingEdited( board(), { shapes.begin(), shapes.end() }, &modified,
                                            [&]( BOARD_ITEM* aNeighbor )
                                            {
                                                aCommit.Modify( aNeighbor );
@@ -5975,64 +6009,25 @@ void PCB_POINT_EDITOR::setEditedPoint( EDIT_POINT* aPoint )
 
 void PCB_POINT_EDITOR::setAltConstraint( bool aEnabled )
 {
-    EDA_ITEM*  parent = m_editPoints ? m_editPoints->GetParent() : nullptr;
-    EDIT_LINE* line = dynamic_cast<EDIT_LINE*>( m_editedPoint );
-    bool       isPoly = false;
+    EDA_ITEM* parent = m_editPoints ? m_editPoints->GetParent() : nullptr;
+    bool      polyEdge = dynamic_cast<EDIT_LINE*>( m_editedPoint ) && parent
+                         && ( parent->Type() == PCB_ZONE_T
+                              || ( parent->Type() == PCB_SHAPE_T
+                                   && static_cast<PCB_SHAPE*>( parent )->GetShape() == SHAPE_T::POLY ) );
 
-    if( parent )
-    {
-        switch( parent->Type() )
-        {
-        case PCB_ZONE_T:
-            isPoly = true;
-            break;
+    m_altConstraint.reset();
 
-        case PCB_SHAPE_T:
-            isPoly = static_cast<PCB_SHAPE*>( parent )->GetShape() == SHAPE_T::POLY;
-            break;
+    // Polygon edges switch their own drag policy in the drag loop
+    if( !aEnabled || polyEdge )
+        return;
 
-        default:
-            break;
-        }
-    }
+    // Find a proper constraining point for angle snapping mode
+    m_altConstrainer = get45DegConstrainer();
 
-    if( aEnabled )
-    {
-        if( line && isPoly )
-        {
-            // For polygon lines, toggle the mode on the existing constraint rather than
-            // creating a new one. This preserves the original reference positions.
-            POLYGON_EDGE_DRAG_POLICY* policy = line->GetDragPolicy();
-
-            if( policy )
-                policy->SetMode( POLYGON_LINE_MODE::FIXED_LENGTH );
-
-            // Don't set m_altConstraint - we're modifying the line's own constraint
-        }
-        else
-        {
-            // Find a proper constraining point for angle snapping mode
-            m_altConstrainer = get45DegConstrainer();
-
-            if( Is90Limited() )
-                m_altConstraint = EDIT_RELATION::Angle90( m_altConstrainer );
-            else
-                m_altConstraint = EDIT_RELATION::Angle45( m_altConstrainer );
-        }
-    }
+    if( Is90Limited() )
+        m_altConstraint = EDIT_RELATION::Angle90( m_altConstrainer );
     else
-    {
-        if( line && isPoly )
-        {
-            // Restore the line's constraint to CONVERGING mode
-            POLYGON_EDGE_DRAG_POLICY* policy = line->GetDragPolicy();
-
-            if( policy )
-                policy->SetMode( POLYGON_LINE_MODE::CONVERGING );
-        }
-
-        m_altConstraint.reset();
-    }
+        m_altConstraint = EDIT_RELATION::Angle45( m_altConstrainer );
 }
 
 

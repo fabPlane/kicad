@@ -634,14 +634,53 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testKnockoutTextAgainstZone( BOARD_ITEM
 
 void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testTrackClearances()
 {
-    std::map<BOARD_ITEM*, int>  freePadsUsageMap;
-    std::mutex                  freePadsUsageMapMutex;
-    std::atomic<size_t>         done( 0 );
-    size_t                      count = m_board->Tracks().size();
+    std::atomic<size_t> done( 0 );
+    size_t              count = m_board->Tracks().size();
 
-    REPORT_AUX( wxString::Format( wxT( "Testing %d tracks & vias..." ), count ) );
+    REPORT_AUX( wxString::Format( wxT( "Testing %zu tracks & vias..." ), count ) );
 
     LSET boardCopperLayers = LSET::AllCuMask( m_board->GetCopperLayerCount() );
+
+    // A free pad takes the net of its lowest-UUID track, not of whichever worker reaches it first
+    std::map<BOARD_ITEM*, std::pair<KIID, int>> freePadNets;
+
+    for( FOOTPRINT* footprint : m_board->Footprints() )
+    {
+        for( PAD* pad : footprint->Pads() )
+        {
+            if( !pad->IsFreePad() )
+                continue;
+
+            // Match the copper tree, where a hole pierces every layer
+            LSET padLayers = pad->HasHole() ? boardCopperLayers : LSET( pad->GetLayerSet() & boardCopperLayers );
+
+            for( PCB_LAYER_ID layer : padLayers )
+            {
+                std::shared_ptr<SHAPE> padShape = pad->GetEffectiveShape( layer );
+
+                m_board->m_CopperItemRTreeCache->QueryCollidingPreparedCopper( pad, padShape, layer,
+                        [&]( BOARD_ITEM* other ) -> bool
+                        {
+                            KICAD_T type = other->Type();
+
+                            // Same-net tracks never reach the pad in the track loop, so they cannot claim it
+                            return ( type == PCB_TRACE_T || type == PCB_ARC_T || type == PCB_VIA_T )
+                                   && static_cast<PCB_TRACK*>( other )->GetNetCode() != pad->GetNetCode();
+                        },
+                        [&]( BOARD_ITEM* other, const std::shared_ptr<SHAPE>& ) -> bool
+                        {
+                            PCB_TRACK* track = static_cast<PCB_TRACK*>( other );
+                            auto [it, inserted] = freePadNets.try_emplace( pad, track->m_Uuid,
+                                                                           track->GetNetCode() );
+
+                            if( !inserted && track->m_Uuid < it->second.first )
+                                it->second = { track->m_Uuid, track->GetNetCode() };
+
+                            return true;
+                        } );
+            }
+        }
+    }
 
     auto testTrack =
             [&]( const int trackIdx )
@@ -657,21 +696,53 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testTrackClearances()
                             // Filter:
                             [&]( BOARD_ITEM* other ) -> bool
                             {
-                                if( other->IsConnected()
-                                        && static_cast<BOARD_CONNECTED_ITEM*>( other )->GetNetCode()
-                                                   == track->GetNetCode() )
+                                if( other->IsConnected() )
                                 {
-                                    return false;
+                                    BOARD_CONNECTED_ITEM* other_bci = static_cast<BOARD_CONNECTED_ITEM*>( other );
+
+                                    if( other_bci->GetNetCode() == track->GetNetCode() )
+                                        return false;
                                 }
 
-                                // Dedup on UUID, not heap address, so that exclusion checking
-                                // against previously-generated violations will work
+                                // For a track:track test, initiate only from the item with the lower UUID.
+                                // Furthermore, if it's a multi-layer via:via test, and the via layers are
+                                // consistent, initiate only from the lowest shared layer.
+                                //
+                                // These rules de-duplicate tests without requiring shared mutable state between
+                                // DRC worker threads.
+                                //
+                                // Note that we have to use the UUID (rather than a quicker raw pointer test) so
+                                // that compares with previously-generated exclusions will work.
+
                                 KICAD_T otherType = other->Type();
 
-                                if( ( otherType == PCB_TRACE_T || otherType == PCB_ARC_T || otherType == PCB_VIA_T )
-                                        && track->m_Uuid > other->m_Uuid )
+                                if( otherType == PCB_TRACE_T || otherType == PCB_ARC_T || otherType == PCB_VIA_T )
                                 {
-                                    return false;
+                                    if( track->m_Uuid > other->m_Uuid )
+                                        return false;
+
+                                    if( track->Type() == PCB_VIA_T && otherType == PCB_VIA_T )
+                                    {
+                                        PCB_VIA* via = static_cast<PCB_VIA*>( track );
+                                        PCB_VIA* otherVia = static_cast<PCB_VIA*>( other );
+                                        LSET     sharedLayers = via->GetLayerSet() & otherVia->GetLayerSet();
+
+                                        if( via->Padstack().Mode() == PADSTACK::MODE::NORMAL
+                                            && otherVia->Padstack().Mode() == PADSTACK::MODE::NORMAL )
+                                        {
+                                            if( layer != *sharedLayers.begin() )
+                                                return false;
+                                        }
+                                        else if( IsInnerCopperLayer( layer )
+                                                    && via->Padstack().Mode() != PADSTACK::MODE::CUSTOM
+                                                    && otherVia->Padstack().Mode() != PADSTACK::MODE::CUSTOM )
+                                        {
+                                            LSET sharedInnerLayers = sharedLayers & LSET::InternalCuMask();
+
+                                            if( layer != *sharedInnerLayers.begin() )
+                                                return false;
+                                        }
+                                    }
                                 }
 
                                 return true;
@@ -684,21 +755,11 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testTrackClearances()
 
                                 if( other->Type() == PCB_PAD_T && static_cast<PAD*>( other )->IsFreePad() )
                                 {
-                                    if( aPreparedOther->Collide( trackShape.get() ) )
-                                    {
-                                        std::lock_guard<std::mutex> lock( freePadsUsageMapMutex );
-                                        auto it = freePadsUsageMap.find( other );
+                                    auto it = freePadNets.find( other );
 
-                                        if( it == freePadsUsageMap.end() )
-                                        {
-                                            freePadsUsageMap[ other ] = track->GetNetCode();
-                                            return true;    // Continue colliding tests
-                                        }
-                                        else if( it->second == track->GetNetCode() )
-                                        {
-                                            return true;    // Continue colliding tests
-                                        }
-                                    }
+                                    // The pad is already on this net, so it needs no clearance to it
+                                    if( it != freePadNets.end() && it->second.second == track->GetNetCode() )
+                                        return true;
                                 }
 
                                 if( !testSingleLayerItemAgainstItem( track, trackShape.get(), layer, other,
@@ -757,15 +818,28 @@ bool DRC_TEST_PROVIDER_COPPER_CLEARANCE::testPadAgainstItem( PAD* pad, const std
     // Disable some tests for net-tie objects in a footprint
     if( other->GetParent() == pad->GetParent() )
     {
-        FOOTPRINT*              fp = pad->GetParentFootprint();
-        std::map<wxString, int> padToNetTieGroupMap = fp->MapPadNumbersToNetTieGroups();
-        int                     padGroupIdx = padToNetTieGroupMap[ pad->GetNumber() ];
+        FOOTPRINT* fp = pad->GetParentFootprint();
+
+        // Building the map costs a string insert per pad, so skip it for the common footprint without ties
+        std::map<wxString, int> padToNetTieGroupMap;
+
+        if( fp->IsNetTie() )
+            padToNetTieGroupMap = fp->MapPadNumbersToNetTieGroups();
+
+        auto groupOf =
+                [&]( PAD* aPad )
+                {
+                    auto it = padToNetTieGroupMap.find( aPad->GetNumber() );
+                    return it == padToNetTieGroupMap.end() ? -1 : it->second;
+                };
+
+        int padGroupIdx = groupOf( pad );
 
         if( other->Type() == PCB_PAD_T )
         {
             PAD* otherPad = static_cast<PAD*>( other );
 
-            if( padGroupIdx >= 0 && padGroupIdx == padToNetTieGroupMap[ otherPad->GetNumber() ] )
+            if( padGroupIdx >= 0 && padGroupIdx == groupOf( otherPad ) )
                 testClearance = testShorting = false;
 
             if( pad->SameLogicalPadAs( otherPad ) )
@@ -975,72 +1049,73 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testPadClearances( )
 {
     thread_pool&        tp = GetKiCadThreadPool();
     std::atomic<size_t> done( 1 );
+    std::vector<PAD*>   pads;
+
+    for( FOOTPRINT* footprint : m_board->Footprints() )
+        pads.insert( pads.end(), footprint->Pads().begin(), footprint->Pads().end() );
 
     LSET boardCopperLayers = LSET::AllCuMask( m_board->GetCopperLayerCount() );
 
-    const auto fp_check =
+    // One task per pad, not per footprint, so a large BGA does not leave a single worker running
+    const auto pad_check =
             [&]( size_t ii )
             {
-                FOOTPRINT*         footprint = m_board->Footprints()[ ii ];
+                PAD*               pad = pads[ ii ];
                 std::vector<ZONE*> zones;
 
-                for( PAD* pad : footprint->Pads() )
+                // Through-hole pads are tested per-layer, so overlapping TH pads
+                // may produce one violation per shared copper layer. This is
+                // intentional for parallelized DRC to avoid cross-layer shared state.
+                for( PCB_LAYER_ID layer : LSET( pad->GetLayerSet() & boardCopperLayers ) )
                 {
-                    // Through-hole pads are tested per-layer, so overlapping TH pads
-                    // may produce one violation per shared copper layer. This is
-                    // intentional for parallelized DRC to avoid cross-layer shared state.
-                    for( PCB_LAYER_ID layer : LSET( pad->GetLayerSet() & boardCopperLayers ) )
+                    if( m_drcEngine->IsCancelled() )
+                        return;
+
+                    std::shared_ptr<SHAPE> padShape = pad->GetEffectiveShape( layer );
+
+                    m_board->m_CopperItemRTreeCache->QueryCollidingPreparedCopper(
+                            pad, padShape, layer,
+                            // Filter:
+                            [&]( BOARD_ITEM* other ) -> bool
+                            {
+                                // Dedup on UUID, not heap address, so that exclusion
+                                // checking against previously-generated violations will work
+                                if( other->Type() == PCB_PAD_T && pad->m_Uuid > other->m_Uuid )
+                                {
+                                    return false;
+                                }
+
+                                return true;
+                            },
+                            // Visitor
+                            [&]( BOARD_ITEM* other, const std::shared_ptr<SHAPE>& aPreparedOther ) -> bool
+                            {
+                                testPadAgainstItem( pad, padShape, layer, other, aPreparedOther.get() );
+                                return !m_drcEngine->IsCancelled();
+                            },
+                            m_board->m_DRCMaxClearance, true );
+
+                    collectZonesNear( pad, layer, zones );
+
+                    for( ZONE* zone : zones )
                     {
+                        testItemAgainstZone( pad, zone, layer );
+
                         if( m_drcEngine->IsCancelled() )
                             return;
-
-                        std::shared_ptr<SHAPE> padShape = pad->GetEffectiveShape( layer );
-
-                        m_board->m_CopperItemRTreeCache->QueryCollidingPreparedCopper(
-                                pad, padShape, layer,
-                                // Filter:
-                                [&]( BOARD_ITEM* other ) -> bool
-                                {
-                                    // Dedup on UUID, not heap address, so that exclusion
-                                    // checking against previously-generated violations will work
-                                    if( other->Type() == PCB_PAD_T && pad->m_Uuid > other->m_Uuid )
-                                    {
-                                        return false;
-                                    }
-
-                                    return true;
-                                },
-                                // Visitor
-                                [&]( BOARD_ITEM* other, const std::shared_ptr<SHAPE>& aPreparedOther ) -> bool
-                                {
-                                    testPadAgainstItem( pad, padShape, layer, other, aPreparedOther.get() );
-                                    return !m_drcEngine->IsCancelled();
-                                },
-                                m_board->m_DRCMaxClearance, true );
-
-                        collectZonesNear( pad, layer, zones );
-
-                        for( ZONE* zone : zones )
-                        {
-                            testItemAgainstZone( pad, zone, layer );
-
-                            if( m_drcEngine->IsCancelled() )
-                                return;
-                        }
                     }
                 }
 
                 done.fetch_add( 1 );
             };
 
-    size_t numFootprints = m_board->Footprints().size();
-    auto returns = tp.submit_loop( 0, numFootprints, fp_check, numFootprints );
+    auto returns = tp.submit_loop( 0, pads.size(), pad_check, pads.size() );
 
     // Wait for all threads to finish
     for( const std::future<void>& ret : returns )
     {
         while( ret.wait_for( std::chrono::milliseconds( 250 ) ) != std::future_status::ready )
-            reportProgress( done, numFootprints );
+            reportProgress( done, pads.size() );
     }
 }
 
@@ -1054,7 +1129,7 @@ void DRC_TEST_PROVIDER_COPPER_CLEARANCE::testGraphicClearances()
     for( FOOTPRINT* footprint : m_board->Footprints() )
         count += footprint->GraphicalItems().size() + footprint->GetFields().size();
 
-    REPORT_AUX( wxString::Format( wxT( "Testing %d graphics..." ), count ) );
+    REPORT_AUX( wxString::Format( wxT( "Testing %zu graphics..." ), count ) );
 
     auto isKnockoutText =
             []( BOARD_ITEM* item )

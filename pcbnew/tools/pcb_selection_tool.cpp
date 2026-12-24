@@ -24,6 +24,7 @@
 #include <cmath>
 #include <functional>
 #include <stack>
+#include <unordered_map>
 using namespace std::placeholders;
 
 #include <advanced_config.h>
@@ -177,13 +178,13 @@ protected:
         if( aEvent.GetId() == ID_REPLACE_TERMINAL_PAD_A )
         {
             TOOL_EVENT te = PCB_ACTIONS::setTerminalPad.MakeEvent();
-            te.SetParameter( std::make_pair( m_oldA.AsString(), m_new.AsString() ) );
+            te.SetParameter( std::make_pair( m_oldA, m_new ) );
             return te;
         }
         else if( aEvent.GetId() == ID_REPLACE_TERMINAL_PAD_B )
         {
             TOOL_EVENT te = PCB_ACTIONS::setTerminalPad.MakeEvent();
-            te.SetParameter( std::make_pair( m_oldB.AsString(), m_new.AsString() ) );
+            te.SetParameter( std::make_pair( m_oldB, m_new ) );
             return te;
         }
 
@@ -230,7 +231,6 @@ PCB_SELECTION_TOOL::PCB_SELECTION_TOOL() :
         m_frame( nullptr ),
         m_isFootprintEditor( false ),
         m_enteredGroup( nullptr ),
-        m_selectionMode( SELECTION_MODE::INSIDE_RECTANGLE ),
         m_lockedItemsFiltered( false ),
         m_previousFirstCell( nullptr ),
         m_priv( std::make_unique<PRIV>() )
@@ -589,15 +589,7 @@ int PCB_SELECTION_TOOL::Main( const TOOL_EVENT& aEvent )
             // Double click? Display the properties window
             m_frame->ClearFocus();
 
-            if( m_selection.Empty() )
-                selectPoint( evt->Position() );
-
-            if( m_selection.GetSize() == 1 && m_selection[0]->Type() == PCB_GROUP_T )
-            {
-                EnterGroup();
-                selectPoint( evt->Position() );
-            }
-            else if( !selectGeneratedTableRow( evt->Position() ) )
+            if( !selectOnDoubleClick( *evt ) )
                 m_toolMgr->RunAction( PCB_ACTIONS::properties );
         }
         else if( evt->IsDblClick( BUT_MIDDLE ) )
@@ -817,6 +809,20 @@ int PCB_SELECTION_TOOL::Main( const TOOL_EVENT& aEvent )
         else
         {
             evt->SetPassEvent();
+        }
+
+        if( m_frame->ToolStackIsEmpty() )
+        {
+            // With no tool running, capture or auto-pan here leaked from a tool that skipped cleanup
+            // Point editor drags arm auto-pan without pushing a tool, so leave theirs alone
+            PCB_POINT_EDITOR* ptEditor = m_toolMgr->GetTool<PCB_POINT_EDITOR>();
+
+            if( getViewControls()->GetSettings().m_cursorCaptured )
+                getViewControls()->CaptureCursor( false );
+
+            if( ( !ptEditor || ( !ptEditor->HasPoint() && !ptEditor->HasBlockHandle() ) )
+                    && getViewControls()->GetSettings().m_autoPanEnabled )
+                getViewControls()->SetAutoPan( false );
         }
     }
 
@@ -2986,19 +2992,8 @@ int PCB_SELECTION_TOOL::grabUnconnected( const TOOL_EVENT& aEvent )
         if( !net || net->GetEdges().empty() || !connAlgo->ItemExists( sourceItem ) )
             continue;
 
-        std::vector<std::shared_ptr<CN_CLUSTER>> sourceClusters;
-
-        for( CN_ITEM* cnItem : connAlgo->ItemEntry( sourceItem ).GetItems() )
-        {
-            for( const std::shared_ptr<CN_ANCHOR>& anchor : cnItem->Anchors() )
-            {
-                if( anchor->GetCluster() )
-                    sourceClusters.push_back( anchor->GetCluster() );
-            }
-        }
-
-        if( sourceClusters.empty() )
-            continue;
+        // A zone island has no anchor of its own to carry its cluster, so ask each cluster once
+        std::unordered_map<const CN_CLUSTER*, bool> holdsSource;
 
         auto isSourceAnchor =
                 [&]( const std::shared_ptr<const CN_ANCHOR>& aAnchor )
@@ -3006,8 +3001,17 @@ int PCB_SELECTION_TOOL::grabUnconnected( const TOOL_EVENT& aEvent )
                     if( aAnchor->Parent() == sourceItem )
                         return true;
 
-                    return std::find( sourceClusters.begin(), sourceClusters.end(),
-                                      aAnchor->GetCluster() ) != sourceClusters.end();
+                    CN_CLUSTER* cluster = aAnchor->GetCluster().get();
+
+                    if( !cluster )
+                        return false;
+
+                    auto [it, inserted] = holdsSource.try_emplace( cluster, false );
+
+                    if( inserted )
+                        it->second = cluster->Contains( sourceItem );
+
+                    return it->second;
                 };
 
         double     currentDistance = DBL_MAX;
@@ -3994,6 +3998,26 @@ void PCB_SELECTION_TOOL::ClearSelection( bool aQuietMode )
         m_toolMgr->ProcessEvent( EVENTS::ClearedEvent );
         m_toolMgr->RunAction( PCB_ACTIONS::hideLocalRatsnest );
     }
+}
+
+
+bool PCB_SELECTION_TOOL::selectOnDoubleClick( const TOOL_EVENT& aEvent )
+{
+    // The selection menu's Wait() called indirectly be selectPoint below will replace aEvent
+    // with a positionless menu-close event. Save our position for later.
+    const VECTOR2I position = aEvent.Position();
+
+    if( m_selection.Empty() )
+        selectPoint( position );
+
+    if( m_selection.GetSize() == 1 && m_selection[0]->Type() == PCB_GROUP_T )
+    {
+        EnterGroup();
+        selectPoint( position );
+        return true;
+    }
+
+    return selectGeneratedTableRow( position );
 }
 
 

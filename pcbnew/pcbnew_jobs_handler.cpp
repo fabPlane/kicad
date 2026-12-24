@@ -134,6 +134,7 @@
 #include <reporter.h>
 #include <scoped_set_reset.h>
 #include <progress_reporter.h>
+#include <widgets/wx_progress_reporters.h>
 #include <wildcards_and_files_ext.h>
 #include <export_vrml.h>
 #include <kiplatform/io.h>
@@ -799,8 +800,10 @@ int PCBNEW_JOBS_HANDLER::JobExportBom( JOB* aJob )
 
     wxString currentVariant = aBomJob->GetSelectedVariant();
 
-    if( !currentVariant.IsEmpty() && currentVariant != wxS( "all" ) )
-        board->SetCurrentVariant( currentVariant );
+    SCOPED_BOARD_VARIANT variantScope( *board );
+
+    if( currentVariant != wxS( "all" ) )
+        variantScope.Select( currentVariant );
 
     FOOTPRINT_REFERENCE_LIST referenceList;
 
@@ -1170,8 +1173,8 @@ int PCBNEW_JOBS_HANDLER::JobExportStep( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !aStepJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( aStepJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( aStepJob->m_variant );
 
     if( aStepJob->GetConfiguredOutputPath().IsEmpty() )
     {
@@ -1302,8 +1305,8 @@ int PCBNEW_JOBS_HANDLER::JobExportRender( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !aRenderJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( aRenderJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( aRenderJob->m_variant );
 
     if( aRenderJob->GetConfiguredOutputPath().IsEmpty() )
     {
@@ -1655,8 +1658,8 @@ int PCBNEW_JOBS_HANDLER::JobExportSvg( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !aSvgJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( aSvgJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( aSvgJob->m_variant );
 
     const bool isSingle = aSvgJob->m_genMode == JOB_EXPORT_PCB_SVG::GEN_MODE::SINGLE;
     const bool useVarOverrides = isSingle;
@@ -1695,8 +1698,8 @@ int PCBNEW_JOBS_HANDLER::JobExportDxf( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !aDxfJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( aDxfJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( aDxfJob->m_variant );
 
     TOOL_MANAGER* toolManager = getToolManager( brd );
 
@@ -1737,8 +1740,8 @@ int PCBNEW_JOBS_HANDLER::JobExportPdf( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !pdfJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( pdfJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( pdfJob->m_variant );
 
     TOOL_MANAGER* toolManager = getToolManager( brd );
 
@@ -1790,8 +1793,8 @@ int PCBNEW_JOBS_HANDLER::JobExportPng( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !pngJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( pngJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( pngJob->m_variant );
 
     TOOL_MANAGER* toolManager = getToolManager( brd );
 
@@ -1832,8 +1835,8 @@ int PCBNEW_JOBS_HANDLER::JobExportPs( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !psJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( psJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( psJob->m_variant );
 
     TOOL_MANAGER* toolManager = getToolManager( brd );
 
@@ -1875,8 +1878,8 @@ int PCBNEW_JOBS_HANDLER::JobExportGerbers( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !aGerberJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( aGerberJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( aGerberJob->m_variant );
 
     wxString outPath = resolveJobOutputPath( aJob, brd, &aGerberJob->m_drawingSheet );
 
@@ -2339,8 +2342,8 @@ int PCBNEW_JOBS_HANDLER::JobExportGerber( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    if( !aGerberJob->m_variant.IsEmpty() )
-        brd->SetCurrentVariant( aGerberJob->m_variant );
+    SCOPED_BOARD_VARIANT variantScope( *brd );
+    variantScope.Select( aGerberJob->m_variant );
 
     TOOL_MANAGER* toolManager = getToolManager( brd );
 
@@ -2965,7 +2968,9 @@ int PCBNEW_JOBS_HANDLER::doFpExportSvg( JOB_FP_EXPORT_SVG* aSvgJob, const FOOTPR
     PCB_PLOT_PARAMS plotOpts;
     PCB_PLOTTER::PlotJobToPlotOpts( plotOpts, aSvgJob, *m_reporter );
 
-    if( !PlotFootprintToSVG( *aFootprint, *Pgm().GetSettingsManager().GetProject( "" ), &aSvgJob->GetVarOverrides(),
+    const std::map<wxString, wxString> varOverrides = aSvgJob->GetVarOverrides();
+
+    if( !PlotFootprintToSVG( *aFootprint, *Pgm().GetSettingsManager().GetProject( "" ), &varOverrides,
                              plotOpts, aSvgJob->m_plotLayerSequence, aSvgJob->m_plotOnAllLayersSequence,
                              outputFile.GetFullPath(), m_reporter ) )
     {
@@ -2999,8 +3004,30 @@ int PCBNEW_JOBS_HANDLER::JobExportDrc( JOB* aJob )
         return CLI::EXIT_CODES::ERR_ARGS;
     }
 
-    // The board is cached across jobs, so put its variant back
-    wxON_BLOCK_EXIT_OBJ1( *brd, BOARD::SetCurrentVariant, brd->GetCurrentVariant() );
+    // The board is cached across jobs, so put its variant back along with rules compiled for it
+    const wxString savedVariant = brd->GetCurrentVariant();
+    bool           jobCompiledRules = false;
+
+    wxON_BLOCK_EXIT0(
+            [&]()
+            {
+                bool recompile = jobCompiledRules && brd->GetCurrentVariant() != savedVariant;
+
+                brd->SetCurrentVariant( savedVariant );
+
+                if( !recompile )
+                    return;
+
+                try
+                {
+                    brd->GetDesignSettings().m_DRCEngine->InitEngine( brd->GetDesignRulesPath() );
+                }
+                catch( const IO_ERROR& )
+                {
+                    // Rule errors are reported by the job or by the next DRC run
+                }
+            } );
+
     brd->SetCurrentVariant( drcJob->m_variant );
 
     // Running DRC requires libraries be loaded, so make sure they have been
@@ -3042,22 +3069,24 @@ int PCBNEW_JOBS_HANDLER::JobExportDrc( JOB* aJob )
     std::shared_ptr<DRC_ENGINE> drcEngine = brd->GetDesignSettings().m_DRCEngine;
     std::unique_ptr<NETLIST>    netlist = std::make_unique<NETLIST>();
 
-    if( !drcEngine->RulesValid() )
+    // Implicit rules come from board contents, so recompile to see edits made since the last compile
+    jobCompiledRules = true;
+
+    try
     {
-        try
-        {
-            drcEngine->InitEngine( brd->GetDesignRulesPath() );
-        }
-        catch( const PARSE_ERROR& error )
-        {
-            m_reporter->Report( _( "DRC incomplete: could not compile custom design rules." )
-                                       + wxS( "\n" ) + error.What() + wxS( "\n" ),
-                               RPT_SEVERITY_ERROR );
-            return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
-        }
+        drcEngine->InitEngine( brd->GetDesignRulesPath() );
+    }
+    catch( const IO_ERROR& error )
+    {
+        m_reporter->Report( _( "DRC incomplete: could not compile custom design rules." )
+                                   + wxS( "\n" ) + error.What() + wxS( "\n" ),
+                           RPT_SEVERITY_ERROR );
+        return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
     }
 
-    drcEngine->SetDrawingSheet( getDrawingSheetProxyView( brd ) );
+    std::unique_ptr<DS_PROXY_VIEW_ITEM> drawingSheet( getDrawingSheetProxyView( brd ) );
+    drcEngine->SetDrawingSheet( drawingSheet.get() );
+    wxON_BLOCK_EXIT_OBJ1( *drcEngine, DRC_ENGINE::SetDrawingSheet, nullptr );
 
     // BOARD_COMMIT uses TOOL_MANAGER to grab the board internally so we must give it one
     TOOL_MANAGER* toolManager = getToolManager( brd );
@@ -3140,6 +3169,8 @@ int PCBNEW_JOBS_HANDLER::JobExportDrc( JOB* aJob )
         drcEngine->SetSchematicNetlist( netlist.get() );
     }
 
+    wxON_BLOCK_EXIT_OBJ1( *drcEngine, DRC_ENGINE::SetSchematicNetlist, nullptr );
+
     if( drcJob->m_refillZones )
     {
         if( !toolManager->FindTool( ZONE_FILLER_TOOL_NAME ) )
@@ -3149,6 +3180,8 @@ int PCBNEW_JOBS_HANDLER::JobExportDrc( JOB* aJob )
     }
 
     drcEngine->SetProgressReporter( m_progressReporter );
+    wxON_BLOCK_EXIT_OBJ1( *drcEngine, DRC_ENGINE::SetProgressReporter, nullptr );
+
     drcEngine->SetViolationHandler(
             [&]( const std::shared_ptr<DRC_ITEM>& aItem, const VECTOR2I& aPos, int aLayer,
                  const std::function<void( PCB_MARKER* )>& aPathGenerator )
@@ -3157,11 +3190,11 @@ int PCBNEW_JOBS_HANDLER::JobExportDrc( JOB* aJob )
                 aPathGenerator( marker );
                 commit.Add( marker );
             } );
+    wxON_BLOCK_EXIT_OBJ0( *drcEngine, DRC_ENGINE::ClearViolationHandler );
 
     brd->RecordDRCExclusions();
     brd->DeleteMARKERs( true, true );
     drcEngine->RunTests( units, drcJob->m_reportAllTrackErrors, checkParity );
-    drcEngine->ClearViolationHandler();
 
     commit.Push( _( "DRC" ), SKIP_UNDO | SKIP_SET_DIRTY );
 
@@ -3268,16 +3301,10 @@ int PCBNEW_JOBS_HANDLER::JobExportIpc2581( JOB* aJob )
     if( !brd )
         return CLI::EXIT_CODES::ERR_INVALID_INPUT_FILE;
 
-    struct VARIANT_RESTORE
-    {
-        BOARD*   m_board;
-        wxString m_variant;
-
-        ~VARIANT_RESTORE() { m_board->SetCurrentVariant( m_variant ); }
-    } restore{ brd, brd->GetCurrentVariant() };
+    SCOPED_BOARD_VARIANT variantScope( *brd );
 
     if( !job->m_variantNames.empty() )
-        brd->SetCurrentVariant( job->m_variantNames.front() );
+        variantScope.Select( job->m_variantNames.front() );
 
     if( job->GetConfiguredOutputPath().IsEmpty() )
     {
@@ -4523,11 +4550,11 @@ int PCBNEW_JOBS_HANDLER::JobImport( JOB* aJob )
 // (drawing-sheet path, DRC severities, net classes). The destructor severs the
 // BOARD->project link in the right order. Used by every PCB diff/merge job.
 static SCRATCH_DOC<BOARD> loadScratchBoard( SETTINGS_MANAGER& aMgr, const wxString& aPath,
-                                            bool aInitializeAfterLoad = true )
+                                            bool aInitializeAfterLoad = true, PROGRESS_REPORTER* aProgress = nullptr )
 {
     return LoadScratchDoc<BOARD>(
             aMgr, aPath,
-            [aPath, aInitializeAfterLoad]( PROJECT* aProject ) -> std::unique_ptr<BOARD>
+            [aPath, aInitializeAfterLoad, aProgress]( PROJECT* aProject ) -> std::unique_ptr<BOARD>
             {
                 PCB_IO_MGR::PCB_FILE_T pluginType =
                         PCB_IO_MGR::FindPluginTypeFromBoardPath( aPath, KICTL_KICAD_ONLY );
@@ -4537,6 +4564,7 @@ static SCRATCH_DOC<BOARD> loadScratchBoard( SETTINGS_MANAGER& aMgr, const wxStri
 
                 BOARD_LOADER::OPTIONS opts;
                 opts.initialize_after_load = aInitializeAfterLoad;
+                opts.progress_reporter = aProgress;
 
                 try
                 {
@@ -4951,17 +4979,21 @@ int PCBNEW_JOBS_HANDLER::runPcbMerge( const wxString& aAncestor, const wxString&
 static int loadFootprintLibrarySide( const wxString& aPath,
                                      std::vector<std::unique_ptr<FOOTPRINT>>& aOwners,
                                      KICAD_DIFF::FP_LIB_DIFFER::FOOTPRINT_MAP& aMap, bool aAllowEmpty,
-                                     REPORTER& aReporter )
+                                     REPORTER& aReporter, PROGRESS_REPORTER* aProgress = nullptr )
 {
     if( aAllowEmpty && aPath.IsEmpty() )
         return CLI::EXIT_CODES::SUCCESS;
 
     try
     {
-        auto loaded = KICAD_DIFF::FP_LIB_DIFFER::LoadLibrary( aPath );
+        auto loaded = KICAD_DIFF::FP_LIB_DIFFER::LoadLibrary( aPath, aProgress );
         aOwners = std::move( loaded.first );
         aMap = std::move( loaded.second );
         return CLI::EXIT_CODES::SUCCESS;
+    }
+    catch( const IO_CANCELLED& )
+    {
+        return CLI::EXIT_CODES::ERR_CANCELLED;
     }
     catch( const IO_ERROR& ioe )
     {
@@ -5052,11 +5084,35 @@ struct PCB_DIFF_SIDES
 };
 
 
+// A progress reporter gets one phase per side and one for the diff, and a cancel returns ERR_CANCELLED
 static int loadPcbDiffSides( SETTINGS_MANAGER& aMgr, REPORTER& aReporter, const wxString& aFileA,
-                             const wxString& aFileB, PCB_DIFF_SIDES& aSides )
+                             const wxString& aFileB, PCB_DIFF_SIDES& aSides, WX_PROGRESS_REPORTER* aProgress = nullptr,
+                             const wxString& aLabelA = wxEmptyString, const wxString& aLabelB = wxEmptyString )
 {
-    aSides.a = loadScratchBoard( aMgr, aFileA, /* aInitializeAfterLoad */ false );
-    aSides.b = loadScratchBoard( aMgr, aFileB, /* aInitializeAfterLoad */ false );
+    // The loader reports the path it opens, which for a downloaded version is a temporary folder
+    if( aProgress && !aFileA.IsEmpty() )
+        aProgress->PinMessage( KICAD_DIFF::LoadingMessage( aFileA, aLabelA ) );
+
+    aSides.a = loadScratchBoard( aMgr, aFileA, /* aInitializeAfterLoad */ false, aProgress );
+
+    if( aProgress )
+    {
+        if( aProgress->IsCancelled() )
+            return CLI::EXIT_CODES::ERR_CANCELLED;
+
+        aProgress->AdvancePhase();
+    }
+
+    if( aProgress && !aFileB.IsEmpty() )
+        aProgress->PinMessage( KICAD_DIFF::LoadingMessage( aFileB, aLabelB ) );
+
+    aSides.b = loadScratchBoard( aMgr, aFileB, /* aInitializeAfterLoad */ false, aProgress );
+
+    if( aProgress )
+        aProgress->UnpinMessage();
+
+    if( aProgress && aProgress->IsCancelled() )
+        return CLI::EXIT_CODES::ERR_CANCELLED;
 
     if( !aSides.a.doc && !aFileA.IsEmpty() )
     {
@@ -5076,7 +5132,16 @@ static int loadPcbDiffSides( SETTINGS_MANAGER& aMgr, REPORTER& aReporter, const 
     aSides.boardB = aSides.b.doc ? aSides.b.doc.get() : &aSides.emptyB;
 
     KICAD_DIFF::PCB_DIFFER differ( aSides.boardA, aSides.boardB, aFileB );
-    aSides.diff = differ.Diff();
+    KICAD_DIFF::ReportDiffProgress( differ, aProgress );
+
+    try
+    {
+        aSides.diff = differ.Diff();
+    }
+    catch( const IO_CANCELLED& )
+    {
+        return CLI::EXIT_CODES::ERR_CANCELLED;
+    }
 
     return CLI::EXIT_CODES::SUCCESS;
 }
@@ -5145,7 +5210,8 @@ int PCBNEW_JOBS_HANDLER::OpenDiffDialog( KICAD_DIFF::DOC_KIND aKind, const wxStr
     SCOPED_SET_RESET<REPORTER*> reporterGuard( m_reporter,
                                                aReporter ? aReporter : m_reporter );
 
-    wxWindow* parent = aParent ? aParent : ( wxTheApp ? wxTheApp->GetTopWindow() : nullptr );
+    // The progress dialog disables only its parent, and the caller may be a panel inside a larger window
+    wxWindow* parent = aParent ? wxGetTopLevelParent( aParent ) : ( wxTheApp ? wxTheApp->GetTopWindow() : nullptr );
 
     SETTINGS_MANAGER& mgr = Pgm().GetSettingsManager();
 
@@ -5156,6 +5222,7 @@ int PCBNEW_JOBS_HANDLER::OpenDiffDialog( KICAD_DIFF::DOC_KIND aKind, const wxStr
     std::vector<std::unique_ptr<FOOTPRINT>>  ownersB;
     KICAD_DIFF::FP_LIB_DIFFER::FOOTPRINT_MAP mapA;
     KICAD_DIFF::FP_LIB_DIFFER::FOOTPRINT_MAP mapB;
+    std::unique_ptr<WX_PROGRESS_REPORTER>    libProgress;
 
     switch( aKind )
     {
@@ -5163,8 +5230,21 @@ int PCBNEW_JOBS_HANDLER::OpenDiffDialog( KICAD_DIFF::DOC_KIND aKind, const wxStr
     {
         PCB_DIFF_SIDES sides;
 
-        if( int rc = loadPcbDiffSides( mgr, *m_reporter, aFileA, aFileB, sides ); rc != CLI::EXIT_CODES::SUCCESS )
+        // The boards load on the UI thread before the window opens, which takes seconds for a large board
+        auto progress = std::make_unique<WX_PROGRESS_REPORTER>( parent, _( "Compare Files" ), 4, PR_CAN_ABORT );
+        progress->SetRefreshOnPhaseChange( true );
+
+        if( int rc = loadPcbDiffSides( mgr, *m_reporter, aFileA, aFileB, sides, progress.get(), aLabelA,
+                                      aLabelB );
+            rc != CLI::EXIT_CODES::SUCCESS )
+        {
             return rc;
+        }
+
+        progress->AdvancePhase( _( "Drawing..." ) );
+
+        if( !progress->KeepRefreshing() )
+            return CLI::EXIT_CODES::ERR_CANCELLED;
 
         BOARD* boardA = sides.boardA;
         BOARD* boardB = sides.boardB;
@@ -5173,31 +5253,56 @@ int PCBNEW_JOBS_HANDLER::OpenDiffDialog( KICAD_DIFF::DOC_KIND aKind, const wxStr
         // beneath the change rectangles.
         const KICAD_DIFF::DIFF_COLOR_THEME theme;
 
+        const KICAD_DIFF::CHANGE_COLORS colors = KICAD_DIFF::BuildChangeColors( sides.diff, theme );
+
         DIALOG_KICAD_DIFF dlg(
                 parent, labelA, labelB, sides.diff, KICAD_DIFF::ExtractBoardGeometry( *boardA, theme.reference ),
                 KICAD_DIFF::ExtractBoardGeometry( *boardB, theme.comparison ),
-                [boardA, boardB, color = theme.reference]( WIDGET_DIFF_CANVAS& aCanvas, const KIID_PATH& )
+                [boardA, boardB, color = theme.reference, colors]( WIDGET_DIFF_CANVAS& aCanvas, const KIID_PATH& )
                 {
-                    KICAD_DIFF::ConfigurePcbDiffCanvasContext( aCanvas, boardA, boardB, color );
+                    KICAD_DIFF::ConfigurePcbDiffCanvasContext( aCanvas, boardA, boardB, color, colors.comparison, {},
+                                                               colors.categories );
                 } );
+
+        progress.reset();
         dlg.ShowModal();
 
         return CLI::EXIT_CODES::SUCCESS;
     }
     case KICAD_DIFF::DOC_KIND::FP_LIB:
     {
-        if( int rc = loadFootprintLibrarySide( aFileA, ownersA, mapA, true, *m_reporter );
+        // A large library loads and compares on the UI thread before the window opens
+        libProgress = std::make_unique<WX_PROGRESS_REPORTER>( parent, _( "Compare Files" ), 4, PR_CAN_ABORT );
+        libProgress->SetRefreshOnPhaseChange( true );
+
+        if( !aFileA.IsEmpty() )
+            libProgress->PinMessage( KICAD_DIFF::LoadingMessage( aFileA, aLabelA ) );
+
+        // Refreshed at once, or the next phase replaces the pinned name before it is ever shown
+        if( !libProgress->KeepRefreshing() )
+            return CLI::EXIT_CODES::ERR_CANCELLED;
+
+        if( int rc = loadFootprintLibrarySide( aFileA, ownersA, mapA, true, *m_reporter, libProgress.get() );
             rc != CLI::EXIT_CODES::SUCCESS )
         {
             return rc;
         }
 
-        if( int rc = loadFootprintLibrarySide( aFileB, ownersB, mapB, true, *m_reporter );
+        libProgress->AdvancePhase();
+
+        if( !aFileB.IsEmpty() )
+            libProgress->PinMessage( KICAD_DIFF::LoadingMessage( aFileB, aLabelB ) );
+
+        if( !libProgress->KeepRefreshing() )
+            return CLI::EXIT_CODES::ERR_CANCELLED;
+
+        if( int rc = loadFootprintLibrarySide( aFileB, ownersB, mapB, true, *m_reporter, libProgress.get() );
             rc != CLI::EXIT_CODES::SUCCESS )
         {
             return rc;
         }
 
+        libProgress->UnpinMessage();
         break;
     }
     case KICAD_DIFF::DOC_KIND::FOOTPRINT:
@@ -5248,7 +5353,26 @@ int PCBNEW_JOBS_HANDLER::OpenDiffDialog( KICAD_DIFF::DOC_KIND aKind, const wxStr
     }
 
     KICAD_DIFF::FP_LIB_DIFFER differ( mapA, mapB, aFileB );
-    KICAD_DIFF::DOCUMENT_DIFF result = differ.Diff();
+    KICAD_DIFF::DOCUMENT_DIFF result;
+
+    KICAD_DIFF::ReportDiffProgress( differ, libProgress.get() );
+
+    try
+    {
+        result = differ.Diff();
+    }
+    catch( const IO_CANCELLED& )
+    {
+        return CLI::EXIT_CODES::ERR_CANCELLED;
+    }
+
+    if( libProgress )
+    {
+        libProgress->AdvancePhase( _( "Drawing..." ) );
+
+        if( !libProgress->KeepRefreshing() )
+            return CLI::EXIT_CODES::ERR_CANCELLED;
+    }
 
     const KICAD_DIFF::DIFF_COLOR_THEME theme;
 
@@ -5262,6 +5386,7 @@ int PCBNEW_JOBS_HANDLER::OpenDiffDialog( KICAD_DIFF::DOC_KIND aKind, const wxStr
                 KICAD_DIFF::ShowFootprintPair( aCanvas, mapA, mapB, aName );
             } );
 
+    libProgress.reset();
     dlg.ShowModal();
 
     return CLI::EXIT_CODES::SUCCESS;
