@@ -716,7 +716,7 @@ bool FOOTPRINT::DeserializeDefinition( const kiapi::board::types::Footprint& aIn
         // authoritative and is written in KiCad's usual form
         wxString original = wxString::FromUTF8( netTieMsg.group() );
 
-        if( !original.IsEmpty() && parseNetTiePadGroup( original ) == pads )
+        if( !original.IsEmpty() && ParseNetTiePadGroup( original ) == pads )
         {
             AddNetTiePadGroup( original );
             continue;
