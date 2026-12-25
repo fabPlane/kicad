@@ -6,9 +6,10 @@
 #   nightly                      rolling prerelease that always carries the latest assets
 #                                under stable names, plus manifest.json for consumers
 #
-# Two checkouts per job: the *sources* to build (main by default, or the `ref` input,
+# Build jobs check out the *sources* to build (main by default, or the `ref` input,
 # which may be a commit from before this pipeline existed) at the workspace root, and the
 # *tooling* (tools/nightly of the commit this workflow file comes from) in nightly-tools/.
+# Prepare only checks out the sources into nightly-prepare-source/ if it cannot skip early.
 # Everything platform-specific lives in tools/nightly/ so it can be run by hand; this file
 # only wires the jobs together.  See tools/nightly/README.md for the archive layout, the
 # manifest format, the consumer contract and how a consumer (fabdesk, fab_pcb) pulls a

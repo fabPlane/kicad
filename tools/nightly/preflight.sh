@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Avoid the source checkout only when the scheduled main ref has a matching
-# rolling manifest for every requested platform. The full checkout/test/build
-# is still required on a manual dispatch, on force, or whenever this probe fails.
+# rolling manifest for every requested platform. The existing checkout and
+# final manifest guard are retained on manual dispatch, force, or probe failure.
 # The resolved SHA is pinned for the fallback checkout to avoid ref races.
 set -euo pipefail
 
