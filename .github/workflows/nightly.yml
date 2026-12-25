@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
-      sha: ${{ steps.info.outputs.sha }}
+      sha: ${{ steps.info.outputs.sha || steps.preflight.outputs.sha }}
       short: ${{ steps.info.outputs.short }}
       version: ${{ steps.info.outputs.version }}
       date: ${{ steps.info.outputs.date }}
@@ -78,39 +78,12 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       platforms: ${{ steps.matrix.outputs.platforms }}
     steps:
-      - name: Check out the sources
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || env.NIGHTLY_REF }}
-          # `git describe --match "[0-9]*"` (cmake/CreateGitVersionHeader.cmake) needs the
-          # commit graph and the tags but no historic trees: a treeless clone is a fraction
-          # of the full one.
-          fetch-depth: 0
-          filter: tree:0
-          fetch-tags: true
-
       - name: Check out the tooling
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           path: nightly-tools
           sparse-checkout: tools/nightly
-
-      - name: Describe the commit
-        id: info
-        run: |
-          set -euo pipefail
-          sha="$(git rev-parse HEAD)"
-          short="${sha:0:10}"
-          version="$(git describe --match '[0-9]*' --always)"
-          date="$(date -u +%Y%m%d)"
-          {
-            echo "sha=$sha"
-            echo "short=$short"
-            echo "version=$version"
-            echo "date=$date"
-            echo "tag=nightly-${date}-${short}"
-          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Select platforms
         id: matrix
@@ -120,19 +93,68 @@ jobs:
           set -euo pipefail
           bash "$NIGHTLY_TOOLS/matrix.sh" "$REQUESTED" | tee -a "$GITHUB_OUTPUT"
 
+      - name: Resolve scheduled ref and check rolling manifest before source checkout
+        id: preflight
+        env:
+          NIGHTLY_EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+          PLATFORMS: ${{ steps.matrix.outputs.platforms }}
+        run: |
+          set -euo pipefail
+          read -r -a platforms <<< "$PLATFORMS"
+          bash "$NIGHTLY_TOOLS/preflight.sh" "${platforms[@]}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check out the sources
+        if: steps.preflight.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          # Pin the same resolved source SHA if preflight succeeded. Manual refs and
+          # resolution errors still follow the existing checkout path.
+          ref: ${{ steps.preflight.outputs.sha || inputs.ref || env.NIGHTLY_REF }}
+          # Separate checkout so the tooling checkout survives.
+          path: nightly-prepare-source
+          # `git describe --match "[0-9]*"` needs the commit graph and tags
+          # but no historic trees.
+          fetch-depth: 0
+          filter: tree:0
+          fetch-tags: true
+
+      - name: Describe the commit
+        id: info
+        if: steps.preflight.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          sha="$(git -C nightly-prepare-source rev-parse HEAD)"
+          short="${sha:0:10}"
+          version="$(git -C nightly-prepare-source describe --match '[0-9]*' --always)"
+          date="$(date -u +%Y%m%d)"
+          {
+            echo "sha=$sha"
+            echo "short=$short"
+            echo "version=$version"
+            echo "date=$date"
+            echo "tag=nightly-${date}-${short}"
+          } | tee -a "$GITHUB_OUTPUT"
+
       - name: Skip when the rolling release already carries this commit
         id: skip
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FORCE: ${{ inputs.force }}
-          SHA: ${{ steps.info.outputs.sha }}
+          SHA: ${{ steps.info.outputs.sha || steps.preflight.outputs.sha }}
           PLATFORMS: ${{ steps.matrix.outputs.platforms }}
+          PREFLIGHT_SKIP: ${{ steps.preflight.outputs.skip }}
         run: |
           set -euo pipefail
           skip=false
-          if [ "$FORCE" != "true" ] && gh release download nightly --pattern manifest.json --output manifest.json 2>/dev/null; then
-            if python3 "$NIGHTLY_TOOLS/manifest.py" is-current manifest.json "$SHA" $PLATFORMS; then
+          if [ "$PREFLIGHT_SKIP" = true ]; then
+            skip=true
+          elif [ "$FORCE" != "true" ] && gh release download nightly --pattern manifest.json --output manifest.json 2>/dev/null; then
+            read -r -a platforms <<< "$PLATFORMS"
+            if python3 "$NIGHTLY_TOOLS/manifest.py" is-current manifest.json "$SHA" "${platforms[@]}"; then
               echo "nightly already carries $SHA for: $PLATFORMS"
               skip=true
             fi
