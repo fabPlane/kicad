@@ -583,7 +583,7 @@ BOOST_FIXTURE_TEST_CASE( SchematicOpsCreateSheetFile, API_SERVER_E2E_FIXTURE )
         BOOST_CHECK( found );
     }
 
-    // A second sheet on the same file shares it; a sheet without a file name is refused
+    // A second sheet on the same file shares it; a sheet may be created without a file, to attach one later
     {
         CreateItems request;
         *request.mutable_header()->mutable_document() = doc;
@@ -594,7 +594,7 @@ BOOST_FIXTURE_TEST_CASE( SchematicOpsCreateSheetFile, API_SERVER_E2E_FIXTURE )
         BOOST_REQUIRE_MESSAGE( Send( Client(), request, &response, &error ), error );
         BOOST_REQUIRE_EQUAL( response.created_items_size(), 2 );
         BOOST_CHECK_EQUAL( response.created_items( 0 ).status().code(), ISC_OK );
-        BOOST_CHECK_EQUAL( response.created_items( 1 ).status().code(), ISC_INVALID_DATA );
+        BOOST_CHECK_EQUAL( response.created_items( 1 ).status().code(), ISC_OK );
     }
 
     // Saving writes the sheet reference into the root schematic

@@ -748,8 +748,11 @@ BOOST_FIXTURE_TEST_CASE( OpenLibraryItemSwitchesHeadlessFootprint, API_SERVER_E2
     BOOST_REQUIRE_MESSAGE( Client().OpenDocument( copy.BoardPath(), &board ), Client().LastError() );
 
     kiapi::common::types::DocumentSpecifier footprint;
-    BOOST_REQUIRE_MESSAGE( Client().OpenDocument( wxS( "Resistor_SMD:R_0603_1608Metric" ),
-                                                  kiapi::common::types::DOCTYPE_FOOTPRINT, &footprint ),
+    kiapi::common::types::LibraryIdentifier libraryId;
+    libraryId.set_library_nickname( "Resistor_SMD" );
+    libraryId.set_entry_name( "R_0603_1608Metric" );
+    BOOST_REQUIRE_MESSAGE( Client().OpenLibraryDocument( libraryId, kiapi::common::types::DOCTYPE_FOOTPRINT,
+                                                         &footprint ),
                            Client().LastError() );
     BOOST_CHECK_EQUAL( footprint.lib_id().entry_name(), "R_0603_1608Metric" );
 
