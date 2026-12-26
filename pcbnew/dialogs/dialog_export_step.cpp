@@ -113,7 +113,7 @@ DIALOG_EXPORT_STEP::DIALOG_EXPORT_STEP( PCB_EDIT_FRAME* aEditFrame, wxWindow* aP
                 [&]( const wxString& aRawPath )
                 {
                     std::function<bool( wxString* )> textResolver =
-                            [&]( wxString* token ) -> bool
+                            [this]( wxString* token ) -> bool
                             {
                                 return m_editFrame->GetBoard()->ResolveTextVar( token, getSelectedVariant(), 0 );
                             };
@@ -569,7 +569,7 @@ void DIALOG_EXPORT_STEP::onExportButton( wxCommandEvent& aEvent )
         {
             msg.Printf( _( "File '%s' already exists. Do you want overwrite this file?" ), fn.GetFullPath() );
 
-            if( wxMessageBox( msg, _( "STEP/GLTF Export" ), wxYES_NO | wxICON_QUESTION, this ) == wxNO )
+            if( wxMessageBox( msg, _( "STEP/GLTF Export" ), wxYES_NO | wxICON_QUESTION, this ) != wxYES )
                 return;
         }
 

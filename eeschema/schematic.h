@@ -316,6 +316,9 @@ public:
     static wxFileName TopLevelSheetFile( const TOP_LEVEL_SHEET_INFO& aSheet, const wxString& aProjectPath,
                                          bool aLegacy );
 
+    /// The listed top-level sheets this schematic did not load.
+    std::vector<TOP_LEVEL_SHEET_INFO> UnresolvedTopLevelSheets() const;
+
     /**
      * Check if a UUID names one of this schematic's top level sheets.
      *
@@ -762,7 +765,7 @@ public:
      * @param aVariantName is the name of the variant to remove.
      * @param aCommit is an optional SCH_COMMIT for undo/redo support.
      */
-    void DeleteVariant( const wxString& aVariantName, SCH_COMMIT* aCommit );
+    void DeleteVariant( wxString aVariantName, SCH_COMMIT* aCommit );
 
     void AddVariant( const wxString& aVariantName );
 
@@ -775,7 +778,7 @@ public:
      * @param aNewName is the new name for the variant.
      * @param aCommit is an optional SCH_COMMIT for undo/redo support.
      */
-    void RenameVariant( const wxString& aOldName, const wxString& aNewName, SCH_COMMIT* aCommit );
+    void RenameVariant( wxString aOldName, wxString aNewName, SCH_COMMIT* aCommit );
 
     /**
      * Copy a variant from @a aSourceVariant to @a aNewVariant.
@@ -828,7 +831,7 @@ public:
      * deleted with it.  This is primarily used internally and by the undo code.)
      * @param aVariantName
      */
-    void DeleteVariantDefinition( const wxString& aVariantName );
+    void DeleteVariantDefinition( wxString aVariantName );
 
     /**
      * Take the variant list from the project file again after it was reread.  Variants the

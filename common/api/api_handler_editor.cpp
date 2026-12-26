@@ -1022,7 +1022,8 @@ HANDLER_RESULT<CreateItemsResponse> API_HANDLER_EDITOR::handleCreateItems(
                 itemResult.mutable_status()->CopyFrom( aStatus );
                 itemResult.mutable_item()->CopyFrom( aItem );
                 response.mutable_created_items()->Add( std::move( itemResult ) );
-            } );
+            },
+            aCtx.ActiveCapabilities );
 
     if( !result.has_value() )
         return tl::unexpected( result.error() );
@@ -1049,7 +1050,8 @@ HANDLER_RESULT<UpdateItemsResponse> API_HANDLER_EDITOR::handleUpdateItems(
                 itemResult.mutable_status()->CopyFrom( aStatus );
                 itemResult.mutable_item()->CopyFrom( aItem );
                 response.mutable_updated_items()->Add( std::move( itemResult ) );
-            } );
+            },
+            aCtx.ActiveCapabilities );
 
     if( !result.has_value() )
         return tl::unexpected( result.error() );

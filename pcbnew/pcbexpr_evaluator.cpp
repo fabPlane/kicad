@@ -530,36 +530,42 @@ LIBEVAL::VALUE* PCBEXPR_VAR_REF::GetValue( LIBEVAL::CONTEXT* aCtx )
             }
         }
 
+        auto numericValue = [&]( double aValue )
+        {
+            if( it->second.property->Display() == PROPERTY_DISPLAY::PT_DECIDEGREE )
+                aValue /= 10.0;
+
+            return new LIBEVAL::VALUE( aValue );
+        };
+
         switch( it->second.kind )
         {
-        case PCBEXPR_PROPERTY_KIND::INT_KIND:
-            return new LIBEVAL::VALUE( (double) item->Get<int>( it->second.property ) );
+        case PCBEXPR_PROPERTY_KIND::INT_KIND: return numericValue( (double) item->Get<int>( it->second.property ) );
 
         case PCBEXPR_PROPERTY_KIND::OPTIONAL_INT:
         {
             std::optional<int> val = item->Get<std::optional<int>>( it->second.property );
 
             if( val )
-                return new LIBEVAL::VALUE( (double) *val );
+                return numericValue( *val );
 
             return LIBEVAL::VALUE::MakeNullValue();
         }
 
         case PCBEXPR_PROPERTY_KIND::UNSIGNED:
-            return new LIBEVAL::VALUE( (double) item->Get<unsigned>( it->second.property ) );
+            return numericValue( (double) item->Get<unsigned>( it->second.property ) );
 
         case PCBEXPR_PROPERTY_KIND::LONG_LONG:
-            return new LIBEVAL::VALUE( (double) item->Get<long long int>( it->second.property ) );
+            return numericValue( (double) item->Get<long long int>( it->second.property ) );
 
-        case PCBEXPR_PROPERTY_KIND::DOUBLE:
-            return new LIBEVAL::VALUE( item->Get<double>( it->second.property ) );
+        case PCBEXPR_PROPERTY_KIND::DOUBLE: return numericValue( item->Get<double>( it->second.property ) );
 
         case PCBEXPR_PROPERTY_KIND::OPTIONAL_DOUBLE:
         {
             std::optional<double> val = item->Get<std::optional<double>>( it->second.property );
 
             if( val )
-                return new LIBEVAL::VALUE( *val );
+                return numericValue( *val );
 
             return LIBEVAL::VALUE::MakeNullValue();
         }
@@ -948,14 +954,15 @@ double PCBEXPR_UNIT_RESOLVER::Convert( const wxString& aString, int unitId ) con
 {
     double v = wxAtof( aString );
 
+    // Round to whole internal units so a printed value still compares equal to the one it came from.
     switch( unitId )
     {
-    case 0: return EDA_UNIT_UTILS::UI::DoubleValueFromString( pcbIUScale, EDA_UNITS::MILS, aString );
-    case 1: return EDA_UNIT_UTILS::UI::DoubleValueFromString( pcbIUScale, EDA_UNITS::MM, aString );
-    case 2: return EDA_UNIT_UTILS::UI::DoubleValueFromString( pcbIUScale, EDA_UNITS::INCH, aString );
+    case 0: return (double) EDA_UNIT_UTILS::UI::ValueFromString( pcbIUScale, EDA_UNITS::MILS, aString );
+    case 1: return (double) EDA_UNIT_UTILS::UI::ValueFromString( pcbIUScale, EDA_UNITS::MM, aString );
+    case 2: return (double) EDA_UNIT_UTILS::UI::ValueFromString( pcbIUScale, EDA_UNITS::INCH, aString );
     case 3: return v;
-    case 4: return EDA_UNIT_UTILS::UI::DoubleValueFromString( pcbIUScale, EDA_UNITS::FS, aString );
-    case 5: return EDA_UNIT_UTILS::UI::DoubleValueFromString( pcbIUScale, EDA_UNITS::PS, aString );
+    case 4: return (double) EDA_UNIT_UTILS::UI::ValueFromString( pcbIUScale, EDA_UNITS::FS, aString );
+    case 5: return (double) EDA_UNIT_UTILS::UI::ValueFromString( pcbIUScale, EDA_UNITS::PS, aString );
     default: return v;
     }
 };

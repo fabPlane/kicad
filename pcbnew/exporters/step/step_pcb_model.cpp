@@ -3675,7 +3675,7 @@ static Handle( CURVE ) unwrapPeriodic( const Handle( CURVE ) & aCurve )
         mults.SetValue( i + 1, spline->Multiplicity( i % nbSpans + 1 ) );
     }
 
-    return new BSPLINE( poles, weights, knots, mults, spline->Degree(), Standard_True );
+    return new BSPLINE( poles, weights, knots, mults, spline->Degree(), true );
 }
 
 
@@ -3688,7 +3688,7 @@ static bool repairImportedShape( const TopoDS_Shape& aShape )
     BRep_Builder builder;
     Handle( ShapeFix_Edge ) edgeFixer = new ShapeFix_Edge;
     TopLoc_Location loc;
-    Standard_Real   first, last;
+    double          first, last;
 
     for( TopExp_Explorer edges( aShape, TopAbs_EDGE ); edges.More(); edges.Next() )
     {
@@ -3875,11 +3875,8 @@ bool STEP_PCB_MODEL::getModelLabel( const wxString& aBaseName, const wxString& a
             if( success )
             {
                 // Key the cache by the compressed file because a deleted temp name can be handed out again
-                // and at unit scale because that is the scale the expanded copy loads at
-                const std::string unitKey = cacheKey( VECTOR3D( 1.0, 1.0, 1.0 ) );
-
-                success = getModelLabel( aBaseName, outFile.GetFullPath(), aAltFilenames, VECTOR3D( 1.0, 1.0, 1.0 ),
-                                         aLabel, false, nullptr, &unitKey );
+                success = getModelLabel( aBaseName, outFile.GetFullPath(), aAltFilenames, aScale, aLabel, false,
+                                         nullptr, &model_key );
             }
 
             return success;
@@ -3922,6 +3919,8 @@ bool STEP_PCB_MODEL::getModelLabel( const wxString& aBaseName, const wxString& a
             alts.Add( wxT( "STPZ" ) );
             alts.Add( wxT( "step.gz" ) );
             alts.Add( wxT( "stp.gz" ) );
+            alts.Add( wxT( "STEP.GZ" ) );
+            alts.Add( wxT( "STP.GZ" ) );
 
             // IGES files
             alts.Add( wxT( "iges" ) );

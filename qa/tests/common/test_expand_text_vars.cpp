@@ -72,6 +72,19 @@ struct ExpandTextVarsFixture
 
 BOOST_FIXTURE_TEST_SUITE( ExpandTextVarsTests, ExpandTextVarsFixture )
 
+BOOST_AUTO_TEST_CASE( GeneratedFieldNames )
+{
+    BOOST_CHECK( IsGeneratedField( wxS( "${NET_NAME(1)}" ) ) );
+    BOOST_CHECK( IsGeneratedField( wxS( "${PIN_NAME(A1)}" ) ) );
+    BOOST_CHECK( IsGeneratedField( wxS( "${PROPERTY.Position_X}" ) ) );
+    BOOST_CHECK( IsGeneratedField( wxS( "@{${X}+${Y}}" ) ) );
+
+    BOOST_CHECK( !IsGeneratedField( wxS( "Net ${NET_NAME(1)}" ) ) );
+    BOOST_CHECK( !IsGeneratedField( wxS( "${NET_NAME(1)}${NET_NAME(2)}" ) ) );
+    BOOST_CHECK( !IsGeneratedField( wxS( "${NET_NAME(1}" ) ) );
+}
+
+
 BOOST_AUTO_TEST_CASE( AssertionsRemainAvailableOnlyDuringRuleChecks )
 {
     for( const wxString& prefix : { wxString( "ERC_WARNING" ), wxString( "ERC_ERROR" ),
@@ -517,6 +530,28 @@ BOOST_AUTO_TEST_CASE( UndefinedReferenceLeavesLiteralMarker )
 
     wxString expanded = ExpandEnvVarSubstitutions( wxS( "${KICAD_QA_OUTER}" ), nullptr );
     BOOST_CHECK_EQUAL( expanded, "${KICAD_QA_INNER}/templates" );
+}
+
+
+BOOST_AUTO_TEST_CASE( UnresolvedTokenAtEndLeftLiteral )
+{
+    BOOST_CHECK_EQUAL( ExpandEnvVarSubstitutions( wxS( "\\\\fileserver\\c$" ), nullptr ), "\\\\fileserver\\c$" );
+    BOOST_CHECK_EQUAL( ExpandEnvVarSubstitutions( wxS( "/usr/share/kicad/symbols/${" ), nullptr ),
+                       "/usr/share/kicad/symbols/${" );
+
+    KI_TEST::SCOPED_PROCESS_ENV_VAR alias( wxS( "KICAD_SYMBOL_DIR" ), std::nullopt );
+    KI_TEST::SCOPED_PROCESS_ENV_VAR current( ENV_VAR::GetVersionedEnvVarName( wxS( "SYMBOL_DIR" ) ), std::nullopt );
+
+    BOOST_CHECK_EQUAL( ExpandEnvVarSubstitutions( wxS( "$KICAD_SYMBOL_DIR/Device.kicad_sym" ), nullptr ),
+                       "$KICAD_SYMBOL_DIR/Device.kicad_sym" );
+}
+
+
+BOOST_AUTO_TEST_CASE( RuleMarkerPassesThrough )
+{
+    BOOST_CHECK_EQUAL( ExpandEnvVarSubstitutions( wxS( "prefix ${DRC_WARNING embedded_warning} suffix" ), nullptr ),
+                       "prefix ${DRC_WARNING embedded_warning} suffix" );
+    BOOST_CHECK_EQUAL( ExpandEnvVarSubstitutions( wxS( "Fill in: ${DRC_ERROR" ), nullptr ), "Fill in: ${DRC_ERROR" );
 }
 
 

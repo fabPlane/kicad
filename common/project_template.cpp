@@ -67,10 +67,8 @@ PROJECT_TEMPLATE::PROJECT_TEMPLATE( const wxString& aPath )
         m_title = GetPrjDirName();
 
     // Try to load an icon
-    if( !wxFileName::FileExists( m_metaIconFile.GetFullPath() ) )
-        m_metaIcon = &wxNullBitmap;
-    else
-        m_metaIcon = new wxBitmap( m_metaIconFile.GetFullPath(), wxBITMAP_TYPE_PNG );
+    if( wxFileName::FileExists( m_metaIconFile.GetFullPath() ) )
+        m_metaIcon.LoadFile( m_metaIconFile.GetFullPath(), wxBITMAP_TYPE_PNG );
 }
 
 
@@ -216,7 +214,7 @@ wxFileName PROJECT_TEMPLATE::GetHtmlFile()
 
 wxBitmap* PROJECT_TEMPLATE::GetIcon()
 {
-    return m_metaIcon;
+    return &m_metaIcon;
 }
 
 
@@ -473,7 +471,8 @@ wxFileName EnsureDefaultProjectTemplate( const wxString& aBaseDir )
     wxFileName infoFile = metaDir;
     infoFile.SetFullName( METAFILE_INFO_HTML );
 
-    if( !infoFile.FileExists() )
+    // Skip anything already there, since opening a FIFO for writing blocks until a reader appears
+    if( !infoFile.Exists() )
     {
         wxFFile info( infoFile.GetFullPath(), wxT( "w" ) );
 
@@ -488,7 +487,7 @@ wxFileName EnsureDefaultProjectTemplate( const wxString& aBaseDir )
     wxFileName proFile = templatePath;
     proFile.SetFullName( wxT( "default.kicad_pro" ) );
 
-    if( !proFile.FileExists() )
+    if( !proFile.Exists() )
     {
         wxFFile proj( proFile.GetFullPath(), wxT( "w" ) );
 

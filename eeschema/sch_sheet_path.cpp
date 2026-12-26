@@ -1165,6 +1165,9 @@ void SCH_SHEET_LIST::BuildSheetList( SCH_SHEET* aSheet, bool aCheckIntegrity )
         return;
     }
 
+    if( !aSheet->GetScreen() )
+        return;
+
     std::vector<SCH_SHEET*> badSheets;
 
     m_currentSheetPath.push_back( aSheet );
@@ -1180,6 +1183,9 @@ void SCH_SHEET_LIST::BuildSheetList( SCH_SHEET* aSheet, bool aCheckIntegrity )
         for( SCH_ITEM* item : childSheets )
         {
             SCH_SHEET* sheet = static_cast<SCH_SHEET*>( item );
+
+            if( !sheet->HasSchematicFile() )
+                continue;
 
             if( aCheckIntegrity )
             {

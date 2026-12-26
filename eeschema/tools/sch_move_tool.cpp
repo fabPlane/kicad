@@ -196,6 +196,17 @@ static void cloneWireConnection( SCH_LINE* aNewLine, SCH_ITEM* aSource, SCH_EDIT
 }
 
 
+// Every increment variant must run in the move commit so Esc reverts it
+static bool isIncrementAction( const TOOL_EVENT& aEvent )
+{
+    return aEvent.IsAction( &ACTIONS::increment )
+           || aEvent.IsAction( &ACTIONS::incrementPrimary )
+           || aEvent.IsAction( &ACTIONS::decrementPrimary )
+           || aEvent.IsAction( &ACTIONS::incrementSecondary )
+           || aEvent.IsAction( &ACTIONS::decrementSecondary );
+}
+
+
 SCH_MOVE_TOOL::SCH_MOVE_TOOL() :
         SCH_TOOL_BASE<SCH_EDIT_FRAME>( "eeschema.InteractiveMove" ),
         m_inMoveTool( false ),
@@ -803,6 +814,7 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
     VECTOR2I    prevPos = controls->GetCursorPosition();
     GRID_HELPER_GRIDS snapLayer = GRID_CURRENT;
     SCH_SHEET*  hoverSheet = nullptr;
+    bool        acceptedDrop = false;
     KICURSOR    currentCursor = KICURSOR::MOVING;
     m_cursor = controls->GetCursorPosition();
 
@@ -821,12 +833,15 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
                     evt->Format().c_str() );
 
         m_frame->GetCanvas()->SetCurrentCursor( currentCursor );
-        grid.SetSnap( !evt->Modifier( MD_SHIFT ) );
-
-        bool ctrlDown = evt->Modifier( MD_CTRL );
 
         // Only real input events carry modifier state; the synthetic move action does not.
         bool hasModifierState = evt->Category() == TC_MOUSE || evt->Category() == TC_KEYBOARD;
+
+        // Synthetic events read the live keys since a key release sends the move loop no event
+        bool ctrlDown = hasModifierState ? evt->Modifier( MD_CTRL ) : wxGetKeyState( WXK_CONTROL );
+        bool shiftDown = hasModifierState ? evt->Modifier( MD_SHIFT ) : wxGetKeyState( WXK_SHIFT );
+
+        grid.SetSnap( !shiftDown );
 
         if( pasteHoldingCtrl && hasModifierState && !ctrlDown )
             pasteHoldingCtrl = false;
@@ -1045,6 +1060,15 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
 
             break;
         }
+        // The caller pushes its commit after we return, so a Delete commit here would land first
+        // and own items the caller still adds. Cancel the placement instead
+        else if( aEvent.SynchronousState() && evt->IsAction( &ACTIONS::doDelete ) )
+        {
+            restore_state = true;
+            clearNewDragLines();
+            m_view->ClearPreview();
+            break;
+        }
         //------------------------------------------------------------------------
         // Handle TOOL_ACTION special cases
         //
@@ -1069,6 +1093,7 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
         {
             if( m_mode != BREAK )
             {
+                acceptedDrop = true;
                 break; // Finish
             }
             else
@@ -1094,12 +1119,13 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
                 || evt->IsAction( &ACTIONS::cursorDblClick ) )
         {
             // Double click always finishes, even breaks
+            acceptedDrop = true;
             break;
         }
         // Don't call SetPassEvent() for events we've handled - let them be consumed
         else if( evt->IsAction( &SCH_ACTIONS::rotateCW )
                  || evt->IsAction( &SCH_ACTIONS::rotateCCW )
-                 || evt->IsAction( &ACTIONS::increment )
+                 || isIncrementAction( *evt )
                  || evt->IsAction( &SCH_ACTIONS::toDLabel )
                  || evt->IsAction( &SCH_ACTIONS::toGLabel )
                  || evt->IsAction( &SCH_ACTIONS::toHLabel )
@@ -1128,7 +1154,8 @@ bool SCH_MOVE_TOOL::doMoveSelection( const TOOL_EVENT& aEvent, SCH_COMMIT* aComm
     if( !evt )
         restore_state = true;
 
-    SCH_SHEET* targetSheet = hoverSheet;
+    // Only a drop relocates into the hovered sheet, never a handler exit such as delete
+    SCH_SHEET* targetSheet = acceptedDrop ? hoverSheet : nullptr;
 
     if( selectionHasSheetPins || ( selectionIsGraphicsOnly && !lastCtrlDown ) )
         targetSheet = nullptr;
@@ -1252,9 +1279,37 @@ void SCH_MOVE_TOOL::setupItemsForDrag( SCH_SELECTION& aSelection, SCH_COMMIT* aC
     // eventually be drag selected.
     std::vector<SCH_ITEM*> stageTwo;
 
-    for( EDA_ITEM* edaItem : aSelection )
+    // Group members carry no selection flags, so mark them while looking for attachments
+    std::vector<SCH_ITEM*>                            dragItems = collectDropItems( aSelection );
+    std::vector<std::pair<SCH_ITEM*, EDA_ITEM_FLAGS>> memberFlags;
+
+    std::erase_if( dragItems,
+                   []( SCH_ITEM* aItem )
+                   {
+                       return aItem->Type() == SCH_GROUP_T;
+                   } );
+
+    auto markSelected =
+            [&]( SCH_ITEM* aItem )
+            {
+                memberFlags.emplace_back( aItem, aItem->GetFlags() );
+                aItem->SetSelected();
+            };
+
+    for( SCH_ITEM* item : dragItems )
     {
-        SCH_ITEM* item = static_cast<SCH_ITEM*>( edaItem );
+        if( !item->HasSelectedAncestorGroup() || item->IsSelected() )
+            continue;
+
+        markSelected( item );
+        item->RunOnChildren( markSelected, RECURSE_MODE::NO_RECURSE );
+
+        if( item->Type() == SCH_LINE_T )
+            item->SetFlags( STARTPOINT | ENDPOINT );
+    }
+
+    for( SCH_ITEM* item : dragItems )
+    {
         std::vector<VECTOR2I> connections;
 
         switch( item->Type() )
@@ -1284,6 +1339,12 @@ void SCH_MOVE_TOOL::setupItemsForDrag( SCH_SELECTION& aSelection, SCH_COMMIT* aC
     {
         for( const VECTOR2I& point : item->GetConnectionPoints() )
             getConnectedDragItems( aCommit, item, point, connectedDragItems );
+    }
+
+    for( const auto& [item, flags] : memberFlags )
+    {
+        item->ClearFlags( SELECTED | STARTPOINT | ENDPOINT );
+        item->SetFlags( flags & ( SELECTED | STARTPOINT | ENDPOINT ) );
     }
 
     for( EDA_ITEM* item : connectedDragItems )
@@ -1529,6 +1590,10 @@ void SCH_MOVE_TOOL::startMoveOperation( SCH_SELECTION& aSelection, SCH_COMMIT* a
         {
             // User does not want to warp the mouse
             m_cursor = getViewControls()->GetCursorPosition( true );
+
+            // A group mirrors about its handle, which must not be left where it was selected
+            if( aSelection.HasType( SCH_GROUP_T ) )
+                aSelection.SetReferencePoint( m_cursor );
         }
     }
 
@@ -1958,7 +2023,7 @@ bool SCH_MOVE_TOOL::handleMoveToolActions( const TOOL_EVENT* aEvent, SCH_COMMIT*
         wxLogTrace( traceSchMove, "handleMoveToolActions: rotateCCW updateStoredPositions completed" );
         // Note: SCH_EDIT_TOOL::Rotate already posts refreshPreview when moving
     }
-    else if( aEvent->IsAction( &ACTIONS::increment ) )
+    else if( isIncrementAction( *aEvent ) )
     {
         if( aEvent->HasParameter() )
             m_toolMgr->RunSynchronousAction( ACTIONS::increment, aCommit, aEvent->Parameter<ACTIONS::INCREMENT>() );
@@ -2358,6 +2423,8 @@ void SCH_MOVE_TOOL::moveSelectionToSheet( SCH_SELECTION& aSelection, SCH_SHEET* 
             relocated = static_cast<SCH_ITEM*>( schItem->Clone() );
         }
 
+        relocated->SetParentGroup( nullptr );
+
         copies.push_back( relocated );
 
         for( SCH_ITEM* copy : copies )
@@ -2370,7 +2437,7 @@ void SCH_MOVE_TOOL::moveSelectionToSheet( SCH_SELECTION& aSelection, SCH_SHEET* 
         for( SCH_ITEM* original : originals )
         {
             m_frame->RemoveFromScreen( original, srcScreen );
-            aCommit->RemovedForCleanup( original, srcScreen );
+            aCommit->Removed( original, srcScreen );
         }
 
         for( SCH_ITEM* copy : copies )
@@ -2425,8 +2492,7 @@ void SCH_MOVE_TOOL::trimDanglingLines( SCH_COMMIT* aCommit )
         line->SetFlags( STRUCT_DELETED );
         updateItem( line, false ); // Update any cached visuals before commit processes
         m_frame->RemoveFromScreen( line, m_frame->GetScreen() );
-        // Keeps the pre-drag geometry so undo restores the line
-        aCommit->RemovedForCleanup( line, m_frame->GetScreen() );
+        aCommit->Removed( line, m_frame->GetScreen() );
     }
 }
 
@@ -2477,6 +2543,10 @@ void SCH_MOVE_TOOL::getConnectedItems( SCH_ITEM* aOriginalItem, const VECTOR2I& 
         case SCH_LINE_T:
         {
             SCH_LINE* line = static_cast<SCH_LINE*>( test );
+
+            // A wire in a moving group is not a fixed attachment
+            if( line->HasSelectedAncestorGroup() )
+                continue;
 
             // When getting lines for the connection cache, it's important that we only add
             // items at the unselected end, since that is the only end that is handled specially.

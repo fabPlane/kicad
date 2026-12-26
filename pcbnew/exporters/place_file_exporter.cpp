@@ -212,11 +212,16 @@ std::string PLACE_FILE_EXPORTER::GenPositionData()
             footprint_pos  = list[ii].m_Footprint->GetPosition();
             footprint_pos -= m_place_Offset;
 
+            EDA_ANGLE footprint_rot = list[ii].m_Footprint->GetOrientation();
+
             int layer = list[ii].m_Footprint->GetLayer();
             wxASSERT( IsExternalCopperLayer( layer ) );
 
             if( layer == B_Cu && m_negateBottomX )
+            {
                 footprint_pos.x = - footprint_pos.x;
+                footprint_rot = footprint_rot.Reflect( ANGLE_90 ).Normalize180();
+            }
 
             wxLine = quoteCsvField( list[ii].m_Reference );
             wxLine << csv_sep;
@@ -232,7 +237,7 @@ std::string PLACE_FILE_EXPORTER::GenPositionData()
                                         // ( change y coordinate sign )
                                         -footprint_pos.y * conv_unit,
                                         csv_sep,
-                                        list[ii].m_Footprint->GetOrientation().AsDegrees() );
+                                        footprint_rot.AsDegrees() );
             wxLine << csv_sep;
 
             wxLine << ( (layer == F_Cu ) ? PLACE_FILE_EXPORTER::GetFrontSideName()
@@ -281,11 +286,16 @@ std::string PLACE_FILE_EXPORTER::GenPositionData()
             footprint_pos  = list[ii].m_Footprint->GetPosition();
             footprint_pos -= m_place_Offset;
 
+            EDA_ANGLE footprint_rot = list[ii].m_Footprint->GetOrientation();
+
             int layer = list[ii].m_Footprint->GetLayer();
             wxASSERT( IsExternalCopperLayer( layer ) );
 
             if( layer == B_Cu && m_negateBottomX )
+            {
                 footprint_pos.x = - footprint_pos.x;
+                footprint_rot = footprint_rot.Reflect( ANGLE_90 ).Normalize180();
+            }
 
             wxString ref = list[ii].m_Reference;
             wxString val = list[ii].m_Value;
@@ -300,7 +310,7 @@ std::string PLACE_FILE_EXPORTER::GenPositionData()
                            footprint_pos.x * conv_unit,
                            // Keep the coordinates in the first quadrant, (i.e. change y sign)
                            -footprint_pos.y * conv_unit,
-                           list[ii].m_Footprint->GetOrientation().AsDegrees(),
+                           footprint_rot.AsDegrees(),
                            ( layer == F_Cu ) ? GetFrontSideName() : GetBackSideName() );
             buffer += TO_UTF8( wxLine );
         }

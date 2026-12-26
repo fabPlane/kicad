@@ -141,7 +141,7 @@ DIALOG_IMPORT_GRAPHICS::DIALOG_IMPORT_GRAPHICS( PCB_BASE_FRAME* aParent ) :
                             } );
 
     m_filePickerCtrl->SetupPathHandlers(
-            [&]( const wxString& aRawPath )
+            [this]( const wxString& aRawPath )
             {
                 std::function<bool( wxString* )> textResolver =
                         [&]( wxString* token ) -> bool
@@ -242,7 +242,7 @@ void DIALOG_IMPORT_GRAPHICS::onFilenameChanged( wxFileDirPickerEvent& event )
 
 void DIALOG_IMPORT_GRAPHICS::loadSourceFile()
 {
-    const wxString path = m_filePickerCtrl->GetPath();
+    const wxString path = m_filePickerCtrl->GetResolvedPath();
 
     if( path == m_sourcePath )
         return;

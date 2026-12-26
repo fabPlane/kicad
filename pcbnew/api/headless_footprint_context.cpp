@@ -105,7 +105,8 @@ bool HEADLESS_FOOTPRINT_CONTEXT::SaveFootprint( FOOTPRINT* aFootprint )
 
 
 bool HEADLESS_FOOTPRINT_CONTEXT::SaveFootprintInLibrary( FOOTPRINT* aFootprint,
-                                                         const wxString& aLibraryName )
+                                                         const wxString& aLibraryName,
+                                                         bool aOverwrite )
 {
     if( !aFootprint )
         return false;
@@ -123,7 +124,7 @@ bool HEADLESS_FOOTPRINT_CONTEXT::SaveFootprintInLibrary( FOOTPRINT* aFootprint,
 
         FOOTPRINT_LIBRARY_ADAPTER* adapter = PROJECT_PCB::FootprintLibAdapter( m_project );
 
-        if( adapter->SaveFootprint( aLibraryName, aFootprint ) != FOOTPRINT_LIBRARY_ADAPTER::SAVE_OK )
+        if( adapter->SaveFootprint( aLibraryName, aFootprint, aOverwrite ) != FOOTPRINT_LIBRARY_ADAPTER::SAVE_OK )
         {
             aFootprint->SetFPID( LIB_ID( aLibraryName, aFootprint->GetFPID().GetLibItemName() ) );
             return false;

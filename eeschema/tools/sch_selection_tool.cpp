@@ -142,6 +142,15 @@ SELECTION_CONDITION SCH_CONDITIONS::SingleNonExcludedMarker = []( const SELECTIO
 };
 
 
+SELECTION_CONDITION SCH_CONDITIONS::SingleFilelessSheet = []( const SELECTION& aSel )
+{
+    if( aSel.GetSize() != 1 || !aSel.OnlyContains( { SCH_SHEET_T } ) )
+        return false;
+
+    return !static_cast<SCH_SHEET*>( aSel.Front() )->HasSchematicFile();
+};
+
+
 SELECTION_CONDITION SCH_CONDITIONS::MultipleSymbolsOrPower = []( const SELECTION& aSel )
 {
     return aSel.GetSize() > 1 && aSel.OnlyContains( { SCH_SYMBOL_T } );
@@ -637,6 +646,8 @@ bool SCH_SELECTION_TOOL::Init()
                 return m_enteredGroup != nullptr;
             };
 
+    SELECTION_CONDITION filelessSheetSelection = SCH_CONDITIONS::SingleFilelessSheet;
+
     auto multipleUnitsSelection =
             []( const SELECTION& aSel )
             {
@@ -699,6 +710,10 @@ bool SCH_SELECTION_TOOL::Init()
     netChainMenu->SetTool( this );
     m_menu->RegisterSubMenu( netChainMenu );
 
+    SELECTION_CONDITION netSelection = connectedSelection && schEditCondition && SCH_CONDITIONS::Idle;
+    SELECTION_CONDITION netChainSelection =
+            ( pinSelection || wireOrBusInSignal || symbolSelection ) && schEditCondition && SCH_CONDITIONS::Idle;
+
     // clang-format off
     menu.AddItem( ACTIONS::groupEnter,                  groupEnterCondition, 1 );
     menu.AddItem( ACTIONS::groupLeave,                  inGroupCondition,    1 );
@@ -732,21 +747,23 @@ bool SCH_SELECTION_TOOL::Init()
     menu.AddItem( SCH_ACTIONS::placeHierLabel,          wireOrBusSelection && SCH_CONDITIONS::Idle, 250 );
     menu.AddItem( SCH_ACTIONS::breakWire,               linesSelection && SCH_CONDITIONS::Idle, 250 );
     menu.AddItem( SCH_ACTIONS::slice,                   linesSelection && SCH_CONDITIONS::Idle, 250 );
-    menu.AddItem( SCH_ACTIONS::placeSheetPin,           sheetSelection && SCH_CONDITIONS::Idle, 250 );
+    menu.AddItem( SCH_ACTIONS::placeSheetPin,           sheetSelection && !filelessSheetSelection && SCH_CONDITIONS::Idle, 250 );
+    menu.AddItem( SCH_ACTIONS::placeSheetPin,           filelessSheetSelection && SCH_CONDITIONS::Idle, 250,
+                  _( "Place Sheet Pin" ), _( "Add a new sheet pin to this sheet" ) );
     menu.AddItem( SCH_ACTIONS::autoplaceAllSheetPins,   sheetSelection && SCH_CONDITIONS::Idle, 250 );
     menu.AddItem( SCH_ACTIONS::syncSheetPins,           sheetSelection && SCH_CONDITIONS::Idle, 250 );
     menu.AddItem( SCH_ACTIONS::swapPinLabels,           multiplePinsSelection && schEditCondition && SCH_CONDITIONS::Idle, 250 );
     menu.AddItem( SCH_ACTIONS::swapUnitLabels,          multipleUnitsSelection && schEditCondition && SCH_CONDITIONS::Idle, 250 );
     menu.AddItem( SCH_ACTIONS::swapPins,                multiplePinsSelection && schEditCondition && SCH_CONDITIONS::Idle && allowPinSwaps, 250 );
-    menu.AddItem( SCH_ACTIONS::assignNetclass,          connectedSelection && SCH_CONDITIONS::Idle, 250 );
+    menu.AddItem( SCH_ACTIONS::assignNetclass,          netSelection, 250 );
     menu.AddItem( SCH_ACTIONS::createBusAlias,          multipleNetsSelection && SCH_CONDITIONS::Idle, 250 );
-    menu.AddItem( SCH_ACTIONS::findNetInInspector,      connectedSelection && SCH_CONDITIONS::Idle, 250 );
+    menu.AddItem( SCH_ACTIONS::findNetInInspector,      netSelection, 250 );
     menu.AddItem( SCH_ACTIONS::editPageNumber,          schEditSheetPageNumberCondition, 250 );
 
     menu.AddSeparator( 400 );
     menu.AddItem( SCH_ACTIONS::symbolProperties,        haveSymbol && SCH_CONDITIONS::Empty, 400 );
     menu.AddItem( SCH_ACTIONS::pinTable,                haveSymbol && SCH_CONDITIONS::Empty, 400 );
-    menu.AddMenu( netChainMenu.get(),                   ( pinSelection || wireOrBusInSignal || symbolSelection ) && SCH_CONDITIONS::Idle, 400 );
+    menu.AddMenu( netChainMenu.get(),                   netChainSelection, 400 );
 
     menu.AddSeparator( 1000 );
     m_frame->AddStandardSubMenus( *m_menu.get() );
@@ -2068,16 +2085,13 @@ int SCH_SELECTION_TOOL::SelectAll( const TOOL_EVENT& aEvent )
 
     selectionBox.SetMaximum();
     view->Query( selectionBox,
-            [&]( KIGFX::VIEW_ITEM* viewItem ) -> bool
-            {
-                SCH_ITEM* item = static_cast<SCH_ITEM*>( viewItem );
+                 [&]( KIGFX::VIEW_ITEM* viewItem ) -> bool
+                 {
+                     if( viewItem->IsSCH_ITEM() )
+                         collection.Append( static_cast<SCH_ITEM*>( viewItem ) );
 
-                if( !item )
-                    return true;
-
-                collection.Append( item );
-                return true;
-            } );
+                     return true;
+                 } );
 
     FilterCollectorForHierarchy( collection, true );
 
@@ -2633,7 +2647,7 @@ void SCH_SELECTION_TOOL::updateReferencePoint()
 
 int SCH_SELECTION_TOOL::SetSelectPoly( const TOOL_EVENT& aEvent )
 {
-    m_selectionMode = SELECTION_MODE::INSIDE_LASSO;
+    SetSelectionMode( SELECTION_MODE::INSIDE_LASSO );
     m_nonModifiedCursor = KICURSOR::SELECT_LASSO;
     m_frame->GetCanvas()->SetCurrentCursor( KICURSOR::SELECT_LASSO );
     m_toolMgr->PostAction( ACTIONS::selectionTool );
@@ -2643,7 +2657,7 @@ int SCH_SELECTION_TOOL::SetSelectPoly( const TOOL_EVENT& aEvent )
 
 int SCH_SELECTION_TOOL::SetSelectRect( const TOOL_EVENT& aEvent )
 {
-    m_selectionMode = SELECTION_MODE::INSIDE_RECTANGLE;
+    SetSelectionMode( SELECTION_MODE::INSIDE_RECTANGLE );
     m_nonModifiedCursor = KICURSOR::ARROW;
     m_frame->GetCanvas()->SetCurrentCursor( KICURSOR::ARROW );
     m_toolMgr->PostAction( ACTIONS::selectionTool );
@@ -4198,6 +4212,9 @@ bool SCH_SELECTION_TOOL::Selectable( const EDA_ITEM* aItem, const VECTOR2I* aPos
 
 void SCH_SELECTION_TOOL::ClearSelection( bool aQuietMode )
 {
+    // A missed hover pick leaves the flag set on an empty selection
+    m_selection.SetIsHover( false );
+
     if( m_selection.Empty() )
         return;
 
@@ -4206,7 +4223,6 @@ void SCH_SELECTION_TOOL::ClearSelection( bool aQuietMode )
 
     getView()->Update( &m_selection );
 
-    m_selection.SetIsHover( false );
     m_selection.ClearReferencePoint();
 
     // Inform other potentially interested tools
@@ -4219,7 +4235,8 @@ void SCH_SELECTION_TOOL::select( EDA_ITEM* aItem )
 {
     // Don't group when we select new items, the schematic editor selects all new items for moving.
     // The PCB editor doesn't need this logic because it doesn't select new items for moving.
-    if( m_enteredGroup && !aItem->IsNew()
+    // Wires attached by a drag must not end the group edit which holds the dragged items
+    if( m_enteredGroup && !aItem->IsNew() && !aItem->HasFlag( SELECTED_BY_DRAG )
         && !SCH_GROUP::WithinScope( *static_cast<SCH_ITEM*>( aItem ), m_enteredGroup, m_isSymbolEditor ) )
     {
         ExitGroup();

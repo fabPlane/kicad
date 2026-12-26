@@ -1926,7 +1926,7 @@ void CADSTAR_ARCHIVE_PARSER::PART::DEFINITION::PIN_EQUIVALENCE::Parse( XNODE* aN
         if( !xmlAttribute->GetValue().ToLong( &pinId ) )
             THROW_UNKNOWN_PARAMETER_IO_ERROR( xmlAttribute->GetValue(), aNode->GetName() );
 
-        m_PinIDs.push_back( (PART_DEFINITION_PIN_ID) pinId );
+        m_PinIDs.push_back( pinId );
     }
 
     CheckNoChildNodes( aNode );
@@ -1949,7 +1949,7 @@ void CADSTAR_ARCHIVE_PARSER::PART::DEFINITION::SWAP_GATE::Parse( XNODE* aNode, P
         if( !xmlAttribute->GetValue().ToLong( &pinId ) )
             THROW_UNKNOWN_PARAMETER_IO_ERROR( xmlAttribute->GetValue(), aNode->GetName() );
 
-        m_PinIDs.push_back( (PART_DEFINITION_PIN_ID) pinId );
+        m_PinIDs.push_back( pinId );
     }
 
     CheckNoChildNodes( aNode );
@@ -2010,11 +2010,6 @@ void CADSTAR_ARCHIVE_PARSER::PART::DEFINITION::Parse( XNODE* aNode, PARSER_CONTE
         {
             GATE gate;
             gate.Parse( cNode, aContext );
-
-            // CADSTAR symbols are allowed to have blank gates.  Silently drop them when importing.
-            if( gate.m_Name.IsEmpty() && gate.m_PinCount <= 0 )
-                continue;
-
             m_GateSymbols.insert( std::make_pair( gate.m_ID, gate ) );
         }
         else if( cNodeName == wxT( "PARTDEFINITIONPIN" ) )

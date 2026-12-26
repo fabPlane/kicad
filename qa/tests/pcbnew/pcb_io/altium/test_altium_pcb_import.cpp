@@ -434,6 +434,67 @@ BOOST_AUTO_TEST_CASE( GeneratedBodyModelSitsOnItsStandoff )
 
 
 /**
+ * A body turned out of the board plane cannot become an extruded body, which stands upright, so it
+ * is built as a model. The turn has to reach the geometry, because the placement of a generated
+ * model carries no rotation of its own.
+ */
+BOOST_AUTO_TEST_CASE( TiltedBodyIsTurnedInTheGeneratedModel )
+{
+    BOARD                 board;
+    LAYER_MAPPING_HANDLER layerMappingHandler;
+    ALTIUM_PCB            importer( &board, nullptr, layerMappingHandler );
+
+    size_t                  totalSize = 0;
+    std::unique_ptr<char[]> content = makeComponentBodyRecord( "|MODEL.MODELTYPE=2|MODEL.CYLINDER.RADIUS=19.685mil"
+                                                               "|MODEL.CYLINDER.HEIGHT=39.37mil|STANDOFFHEIGHT=0mil"
+                                                               "|MODEL.3D.ROTX=30.000",
+                                                               true, totalSize );
+
+    ALTIUM_BINARY_PARSER reader( content, totalSize );
+    ACOMPONENTBODY6      cylinder( reader );
+
+    BOOST_REQUIRE( !reader.HasParsingError() );
+
+    FOOTPRINT footprint( &board );
+
+    convertShapedBodies( importer, &footprint, { cylinder } );
+
+    const std::vector<char> stepData = generatedModelData( footprint );
+
+    BOOST_REQUIRE( !stepData.empty() );
+
+    // A cylinder's axis is the direction the model is built along, so the turn can be read off it.
+    // The y axis points the other way in a model than it does on the board.
+    const VECTOR3D    expected( 0.0, -std::sin( DEG2RAD( 30.0 ) ), std::cos( DEG2RAD( 30.0 ) ) );
+    const std::string step( stepData.begin(), stepData.end() );
+
+    bool turned = false;
+
+    for( size_t at = step.find( "DIRECTION" ); at != std::string::npos; at = step.find( "DIRECTION", at + 1 ) )
+    {
+        VECTOR3D axis;
+
+        if( std::sscanf( step.c_str() + at, "DIRECTION('',(%lf,%lf,%lf))", &axis.x, &axis.y, &axis.z ) != 3 )
+            continue;
+
+        if( std::abs( axis.x - expected.x ) < 1e-6 && std::abs( axis.y - expected.y ) < 1e-6
+            && std::abs( axis.z - expected.z ) < 1e-6 )
+        {
+            turned = true;
+            break;
+        }
+    }
+
+    BOOST_CHECK( turned );
+
+    // The geometry carries the turn, so the placement must not turn the model a second time
+    BOOST_REQUIRE_EQUAL( footprint.Models().size(), 1 );
+    BOOST_CHECK_EQUAL( footprint.Models().front().m_Rotation.x, 0.0 );
+    BOOST_CHECK_EQUAL( footprint.Models().front().m_Rotation.y, 0.0 );
+}
+
+
+/**
  * A ComponentBodies6 record that ends at its properties, with no outline block behind them.
  * Reading the point count regardless walks past the end of the subrecord, which the parser
  * reports as a broken stream, and the whole board fails to load.
@@ -2255,6 +2316,29 @@ BOOST_AUTO_TEST_CASE( NetNamesTakeSchematicCase )
 
     BOOST_CHECK( standaloneBoard->FindNet( wxT( "ALL_LOW_LETTER" ) ) );
     BOOST_CHECK( !standaloneBoard->FindNet( wxT( "all_low_letter" ) ) );
+}
+
+
+// C75 on top and C46 on the bottom both carry a STEP body at MODEL.2D.ROTATION 90 on a footprint
+// turned 90 degrees. The top model used to land turned 180 degrees from the footprint
+BOOST_AUTO_TEST_CASE( BodyTwoDRotationFollowsBoardSide )
+{
+    std::string dataPath = KI_TEST::GetPcbnewTestDataDir() + "plugins/altium/wrs_low_jitter/mini_backplane.PcbDoc";
+
+    std::unique_ptr<BOARD> board = m_altiumPlugin.LoadBoard( dataPath, nullptr );
+    BOOST_REQUIRE( board );
+
+    for( const wxString& ref : { wxString( wxS( "C75" ) ), wxString( wxS( "C46" ) ) } )
+    {
+        BOOST_TEST_CONTEXT( ref )
+        {
+            FOOTPRINT* footprint = board->FindFootprintByReference( ref );
+
+            BOOST_REQUIRE( footprint );
+            BOOST_REQUIRE_EQUAL( footprint->Models().size(), 1 );
+            BOOST_CHECK_SMALL( footprint->Models().front().m_Rotation.z, 1e-9 );
+        }
+    }
 }
 
 

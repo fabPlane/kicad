@@ -258,13 +258,16 @@ class TEXT_BUTTON_URL : public wxComboCtrl
 {
 public:
     TEXT_BUTTON_URL( wxWindow* aParent, DIALOG_SHIM* aParentDlg, SEARCH_STACK* aSearchStack,
-                     const std::function<GRID_CELL_URL_EDITOR_CONTEXT( int )>& aContextProvider, int& aRow ) :
+                     const std::function<GRID_CELL_URL_EDITOR_CONTEXT( int )>&   aContextProvider,
+                     const std::function<wxString( int, int, const wxString& )>& aUriResolver, int& aRow, int& aCol ) :
             wxComboCtrl( aParent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize( 0, 0 ),
                          wxTE_PROCESS_ENTER | wxBORDER_NONE ),
             m_dlg( aParentDlg ),
             m_searchStack( aSearchStack ),
             m_contextProvider( aContextProvider ),
-            m_row( aRow )
+            m_uriResolver( aUriResolver ),
+            m_row( aRow ),
+            m_col( aCol )
     {
         UpdateButtonBitmaps();
 
@@ -340,7 +343,12 @@ protected:
         }
         else
         {
-            GetAssociatedDocument( m_dlg, GetValue(), &m_dlg->Prj(), m_searchStack, context.m_filesStack );
+            wxString uri = GetValue();
+
+            if( m_uriResolver )
+                uri = m_uriResolver( m_row, m_col, uri );
+
+            GetAssociatedDocument( m_dlg, uri, &m_dlg->Prj(), m_searchStack, context.m_filesStack );
         }
 
         m_dlg->CleanupAfterModalSubDialog();
@@ -365,13 +373,15 @@ protected:
     SEARCH_STACK* m_searchStack; // No ownership of pointer
 
     std::function<GRID_CELL_URL_EDITOR_CONTEXT( int )> m_contextProvider;
-    int&                                               m_row;
+    std::function<wxString( int, int, const wxString& )> m_uriResolver;
+    int&                                                 m_row;
+    int&                                                 m_col;
 };
 
 
 void GRID_CELL_URL_EDITOR::Create( wxWindow* aParent, wxWindowID aId, wxEvtHandler* aEventHandler )
 {
-    m_control = new TEXT_BUTTON_URL( aParent, m_dlg, m_searchStack, m_contextProvider, m_row );
+    m_control = new TEXT_BUTTON_URL( aParent, m_dlg, m_searchStack, m_contextProvider, m_uriResolver, m_row, m_col );
     WX_GRID::CellEditorSetMargins( Combo() );
 
 #if wxUSE_VALIDATORS
@@ -576,7 +586,7 @@ class TEXT_BUTTON_RUN_FUNCTION final : public wxComboCtrl
 {
 public:
     TEXT_BUTTON_RUN_FUNCTION( wxWindow* aParent, DIALOG_SHIM* aParentDlg, std::function<void( int, int )>& aFunction,
-                              int& aRow, int& aCol ) :
+                              int& aRow, int& aCol, BITMAPS aButtonBitmap ) :
             wxComboCtrl( aParent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize( 0, 0 ),
                          wxTE_PROCESS_ENTER | wxBORDER_NONE ),
             m_dlg( aParentDlg ),
@@ -584,7 +594,7 @@ public:
             m_row( aRow ),
             m_col( aCol )
     {
-        SetButtonBitmaps( KiBitmapBundle( BITMAPS::small_refresh ) );
+        SetButtonBitmaps( KiBitmapBundle( aButtonBitmap ) );
 
         // win32 fix, avoids drawing the "native dropdown caret"
         Customize( wxCC_IFLAG_HAS_NONSTANDARD_BUTTON );
@@ -604,7 +614,7 @@ protected:
 
 void GRID_CELL_RUN_FUNCTION_EDITOR::Create( wxWindow* aParent, wxWindowID aId, wxEvtHandler* aEventHandler )
 {
-    m_control = new TEXT_BUTTON_RUN_FUNCTION( aParent, m_dlg, m_function, m_row, m_col );
+    m_control = new TEXT_BUTTON_RUN_FUNCTION( aParent, m_dlg, m_function, m_row, m_col, m_buttonBitmap );
     WX_GRID::CellEditorSetMargins( Combo() );
 
 #if wxUSE_VALIDATORS

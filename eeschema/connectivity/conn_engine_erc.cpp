@@ -407,7 +407,8 @@ std::vector<BUS_BUS_CONFLICT> ENGINE::BusBusConflicts() const
         const auto& facts = m_inputs.InstanceScreenFacts( key.inst ).items;
         const CLAIM* canonical = nullptr;
         VECTOR2I position;
-        std::set<wxString> leaves;
+        std::set<wxString> names;
+        std::set<std::pair<std::vector<wxString>, wxString>> leaves;
 
         for( const CLAIM& claim : record.claims )
         {
@@ -421,14 +422,22 @@ std::vector<BUS_BUS_CONFLICT> ENGINE::BusBusConflicts() const
                 canonical = &claim;
                 position = fact->ports.front().position;
 
+                // Outer group prefixes differ across a sheet pin, so also match on the inner path
                 for( const auto& leaf : claim.schema->leaves )
-                    leaves.insert( leaf.name );
+                {
+                    names.insert( leaf.name );
+                    leaves.insert( { leaf.groupPath, leaf.localName } );
+                }
 
                 continue;
             }
 
             if( std::ranges::any_of( claim.schema->leaves,
-                                     [&]( const BUS_SCHEMA::LEAF& leaf ) { return leaves.contains( leaf.name ); } ) )
+                                     [&]( const BUS_SCHEMA::LEAF& leaf )
+                                     {
+                                         return names.contains( leaf.name )
+                                                || leaves.contains( { leaf.groupPath, leaf.localName } );
+                                     } ) )
             {
                 continue;
             }
@@ -1739,9 +1748,19 @@ std::vector<HIERARCHY_ERROR> ENGINE::HierarchyErrors() const
     std::map<INST_ID, PORTS> instances;
     std::vector<HIERARCHY_ERROR> result;
     const auto& auxiliary = m_published.Auxiliary();
+    std::set<KIID> filelessSheets;
 
     for( INST_ID inst : islandInstances( auxiliary.Islands() ) )
     {
+        if( const auto* instance = m_inputs.FindInstance( inst ) )
+        {
+            for( const CHILD_SHEET_FACT& child : instance->value.childSheets )
+            {
+                if( !child.hasSchematicFile )
+                    filelessSheets.insert( child.id );
+            }
+        }
+
         PORTS& ports = instances[inst];
 
         for( const ITEM_FACT& fact : m_inputs.InstanceScreenFacts( inst ).items )
@@ -1810,6 +1829,9 @@ std::vector<HIERARCHY_ERROR> ENGINE::HierarchyErrors() const
 
         for( const auto& [key, pins] : ports.pins )
         {
+            if( filelessSheets.contains( key.first ) )
+                continue;
+
             KIID_PATH childPath = path;
             childPath.push_back( key.first );
             const auto child = m_keys.FindInstance( childPath );

@@ -1810,6 +1810,9 @@ bool EDA_SHAPE::hitTest( const VECTOR2I& aPosition, int aAccuracy ) const
     if( GetWidth() > 0 )
         maxdist += GetWidth() / 2.0;
 
+    if( IsHatchedFill() && GetHatching().Collide( aPosition, maxdist ) )
+        return true;
+
     switch( m_shape )
     {
     case SHAPE_T::CIRCLE:
@@ -1822,9 +1825,6 @@ bool EDA_SHAPE::hitTest( const VECTOR2I& aPosition, int aAccuracy ) const
         else if( abs( radius - dist ) <= maxdist )    // Ring hit-test
             return true;
 
-        if( IsHatchedFill() && GetHatching().Collide( aPosition, maxdist ) )
-            return true;
-
         return false;
     }
 
@@ -1834,9 +1834,6 @@ bool EDA_SHAPE::hitTest( const VECTOR2I& aPosition, int aAccuracy ) const
             return true;
 
         if( aPosition.Distance( m_end ) <= maxdist )
-            return true;
-
-        if( IsHatchedFill() && GetHatching().Collide( aPosition, maxdist ) )
             return true;
 
         double   radius = GetRadius();
@@ -1929,9 +1926,6 @@ bool EDA_SHAPE::hitTest( const VECTOR2I& aPosition, int aAccuracy ) const
             }
         }
 
-        if( IsHatchedFill() && GetHatching().Collide( aPosition, maxdist ) )
-            return true;
-
         return false;
 
     case SHAPE_T::POLY:
@@ -1957,9 +1951,6 @@ bool EDA_SHAPE::hitTest( const VECTOR2I& aPosition, int aAccuracy ) const
             if( GetPolyShape().CollideEdge( aPosition, nullptr, maxdist ) )
                 return true;
 
-            if( IsHatchedFill() && GetHatching().Collide( aPosition, maxdist ) )
-                return true;
-
             return false;
         }
 
@@ -1982,9 +1973,6 @@ bool EDA_SHAPE::hitTest( const VECTOR2I& aPosition, int aAccuracy ) const
             if( static_cast<double>( e.SquaredDistance( aPosition, true ) ) <= maxdistSq )
                 return true;
         }
-
-        if( IsHatchedFill() && GetHatching().Collide( aPosition, maxdist ) )
-            return true;
 
         return false;
     }

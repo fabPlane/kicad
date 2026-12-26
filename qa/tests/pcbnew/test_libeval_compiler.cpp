@@ -50,23 +50,11 @@
 
 BOOST_AUTO_TEST_SUITE(Libeval_Compiler)
 
-    struct EXPR_TO_TEST
-{
-    wxString       expression;
-    bool           expectError;
-    LIBEVAL::VALUE expectedResult;
-
-    friend std::ostream& operator<<( std::ostream& os, const EXPR_TO_TEST& expr )
-    {
-        os << expr.expression;
-        return os;
-    }
-};
 
 using VAL = LIBEVAL::VALUE;
 
-static bool testEvalExpr( const wxString& expr, const LIBEVAL::VALUE& expectedResult,
-                          BOARD_ITEM* itemA, BOARD_ITEM* itemB, bool expectError = false )
+static bool testEvalExpr( const wxString& expr, const LIBEVAL::VALUE& expectedResult, BOARD_ITEM* itemA,
+                          BOARD_ITEM* itemB, bool expectError = false )
 {
     PCBEXPR_COMPILER  compiler( new PCBEXPR_UNIT_RESOLVER() );
     PCBEXPR_UCODE     ucode;
@@ -76,39 +64,34 @@ static bool testEvalExpr( const wxString& expr, const LIBEVAL::VALUE& expectedRe
 
     context.SetItems( itemA, itemB );
 
-
-    BOOST_TEST_MESSAGE( "Expr: '" << expr.c_str() << "'" );
-
-    bool error = !compiler.Compile( expr, &ucode, &preflightContext );
-
-    BOOST_CHECK_EQUAL( error, expectError );
-
-    if( error != expectError )
+    BOOST_TEST_CONTEXT( "Expr: '" << expr.c_str() << "'" )
     {
-        BOOST_TEST_MESSAGE( "Result: FAIL: " << compiler.GetError().message.c_str() <<
-                            " (code pos: " << compiler.GetError().srcPos << ")" );
+        bool error = !compiler.Compile( expr, &ucode, &preflightContext );
 
-        return false;
-    }
+        BOOST_CHECK_EQUAL( error, expectError );
 
-    if( error )
-        return true;
+        if( error != expectError )
+        {
+            BOOST_TEST_MESSAGE( "Result: FAIL: " << compiler.GetError().message.c_str() <<
+                                " (code pos: " << compiler.GetError().srcPos << ")" );
 
-    LIBEVAL::VALUE* result;
+            return false;
+        }
 
-    if( ok )
-    {
-        result = ucode.Run( &context );
-        ok     = ( result->EqualTo( &context, &expectedResult ) );
-    }
+        if( error )
+            return true;
 
-    if( expectedResult.GetType() == LIBEVAL::VT_NUMERIC )
-    {
-        BOOST_CHECK_EQUAL( result->AsDouble(), expectedResult.AsDouble() );
-    }
-    else
-    {
-        BOOST_CHECK_EQUAL( result->AsString(), expectedResult.AsString() );
+        LIBEVAL::VALUE* result = ucode.Run( &context );
+        ok = result->EqualTo( &context, &expectedResult );
+
+        if( expectedResult.GetType() == LIBEVAL::VT_NUMERIC )
+        {
+            BOOST_CHECK_EQUAL( result->AsDouble(), expectedResult.AsDouble() );
+        }
+        else
+        {
+            BOOST_CHECK_EQUAL( result->AsString(), expectedResult.AsString() );
+        }
     }
 
     return ok;
@@ -144,7 +127,7 @@ static void expectCompileSuccess( const wxString& aExpr )
 BOOST_AUTO_TEST_CASE( SimpleExpressions )
 {
     auto test =
-        [&]( const wxString& expr, const LIBEVAL::VALUE& expectedResult )
+            [&]( const wxString& expr, const LIBEVAL::VALUE& expectedResult )
             {
                 testEvalExpr( expr, expectedResult, nullptr, nullptr );
             };
@@ -197,21 +180,19 @@ BOOST_AUTO_TEST_CASE( IntrospectedProperties )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD brd;
-
-    const NETINFO_LIST& netInfo = brd.GetNetInfo();
+    BOARD board;
 
     std::shared_ptr<NETCLASS> netclass1( new NETCLASS( "HV_LINE" ) );
     std::shared_ptr<NETCLASS> netclass2( new NETCLASS( "otherClass" ) );
 
-    NETINFO_ITEM* net1info = new NETINFO_ITEM( &brd, "net1", 1 );
-    NETINFO_ITEM* net2info = new NETINFO_ITEM( &brd, "net2", 2 );
+    NETINFO_ITEM* net1info = new NETINFO_ITEM( &board, "net1", 1 );
+    NETINFO_ITEM* net2info = new NETINFO_ITEM( &board, "net2", 2 );
 
     net1info->SetNetClass( netclass1 );
     net2info->SetNetClass( netclass2 );
 
-    PCB_TRACK trackA( &brd );
-    PCB_TRACK trackB( &brd );
+    PCB_TRACK trackA( &board );
+    PCB_TRACK trackB( &board );
 
     trackA.SetNet( net1info );
     trackB.SetNet( net2info );
@@ -222,10 +203,10 @@ BOOST_AUTO_TEST_CASE( IntrospectedProperties )
     trackB.SetWidth( pcbIUScale.MilsToIU( 20 ) );
 
     auto test =
-        [&]( const wxString& expr, const LIBEVAL::VALUE& expectedResult )
-        {
-            testEvalExpr( expr, expectedResult, &trackA, &trackB );
-        };
+            [&]( const wxString& expr, const LIBEVAL::VALUE& expectedResult )
+            {
+                testEvalExpr( expr, expectedResult, &trackA, &trackB );
+            };
 
     test( "A.type == 'Pad' && B.type == 'Pad' && (A.existsOnLayer('F.Cu'))", VAL( 0.0 ) );
     test( "A.Width > B.Width",            VAL( 0.0 ) );
@@ -248,8 +229,8 @@ BOOST_AUTO_TEST_CASE( IntrospectedExtendedNumericProperties )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD brd;
-    ZONE  zone( &brd );
+    BOARD board;
+    ZONE  zone( &board );
 
     zone.SetLayer( F_Cu );
     zone.SetAssignedPriority( 7 );
@@ -260,12 +241,12 @@ BOOST_AUTO_TEST_CASE( IntrospectedExtendedNumericProperties )
     testEvalExpr( wxT( "A.Hatch_Orientation == 45deg" ),       VAL( 1.0 ), &zone, &zone );
     testEvalExpr( wxT( "A.Minimum_Island_Area == 123456789" ), VAL( 1.0 ), &zone, &zone );
 
-    PCB_SHAPE ellipse( &brd, SHAPE_T::ELLIPSE );
+    PCB_SHAPE ellipse( &board, SHAPE_T::ELLIPSE );
     ellipse.SetEllipseRotation( EDA_ANGLE( 30.0, DEGREES_T ) );
 
     testEvalExpr( wxT( "A.Ellipse_Rotation == 30deg" ), VAL( 1.0 ), &ellipse, &ellipse );
 
-    FOOTPRINT footprint( &brd );
+    FOOTPRINT footprint( &board );
     footprint.SetLocalSolderPasteMarginRatio( 0.125 );
 
     testEvalExpr( wxT( "A.Solderpaste_Margin_Ratio_Override == 0.125" ), VAL( 1.0 ), &footprint, &footprint );
@@ -273,6 +254,20 @@ BOOST_AUTO_TEST_CASE( IntrospectedExtendedNumericProperties )
     footprint.SetLocalSolderPasteMarginRatio( std::nullopt );
 
     testEvalExpr( wxT( "A.Solderpaste_Margin_Ratio_Override == null" ), VAL( 1.0 ), &footprint, &footprint );
+
+    PAD* countersunkPad = new PAD( &footprint );
+
+    countersunkPad->SetAttribute( PAD_ATTRIB::PTH );
+    countersunkPad->SetDrillShape( PAD_DRILL_SHAPE::CIRCLE );
+    countersunkPad->SetDrillSize( VECTOR2I( 500000, 500000 ) );
+    countersunkPad->SetFrontPostMachining( PAD_DRILL_POST_MACHINING_MODE::COUNTERSINK );
+    countersunkPad->SetFrontPostMachiningAngle( 820 );
+    footprint.Add( countersunkPad );
+
+    // A decidegree property stores 10x the angle the rest of the UI shows, so expressions still
+    // read in degrees and the raw store must not match.
+    testEvalExpr( wxT( "A.Top_Countersink_Angle == 82deg" ), VAL( 1.0 ), countersunkPad, countersunkPad );
+    testEvalExpr( wxT( "A.Top_Countersink_Angle == 820" ), VAL( 0.0 ), countersunkPad, countersunkPad );
 }
 
 
@@ -281,10 +276,10 @@ BOOST_AUTO_TEST_CASE( UnitlessStringProperties )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD     brd;
-    FOOTPRINT footprint( &brd );
+    BOARD     board;
+    FOOTPRINT footprint( &board );
     PAD*      pad = new PAD( &footprint );
-    PCB_TEXT  text( &brd );
+    PCB_TEXT  text( &board );
 
     footprint.SetReference( wxT( "R1" ) );
     footprint.SetValue( wxT( "4k7" ) );
@@ -301,6 +296,13 @@ BOOST_AUTO_TEST_CASE( UnitlessStringProperties )
     testEvalExpr( wxT( "A.getField('Value') > 3300" ), VAL( 1.0 ), &footprint, &footprint );
     testEvalExpr( wxT( "A.getField('Value') > 3k3" ),  VAL( 1.0 ), &footprint, &footprint );
     testEvalExpr( wxT( "A.Text < 1" ),                 VAL( 0.0 ), &text, &text );
+
+    // Text keeps KiCad's escape tokens in the property, so a query has to carry them too. The find
+    // dialog builds its literals against this, not against the unescaped text the grid displays.
+    text.SetText( wxT( "say {dblquote}hi{dblquote}" ) );
+
+    testEvalExpr( wxT( "A.Text == 'say {dblquote}hi{dblquote}'" ), VAL( 1.0 ), &text, &text );
+    testEvalExpr( wxT( "A.Text == 'say \"hi\"'" ), VAL( 0.0 ), &text, &text );
 }
 
 
@@ -309,8 +311,8 @@ BOOST_AUTO_TEST_CASE( RenamedProperties )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD     brd;
-    PCB_TRACK track( &brd );
+    BOARD     board;
+    PCB_TRACK track( &board );
 
     track.SetStart( VECTOR2I( pcbIUScale.mmToIU( 1.0 ), pcbIUScale.mmToIU( 2.0 ) ) );
     track.SetEnd( VECTOR2I( pcbIUScale.mmToIU( 3.0 ), pcbIUScale.mmToIU( 4.0 ) ) );
@@ -333,8 +335,8 @@ BOOST_AUTO_TEST_CASE( IntrospectedColorProperties )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD     brd;
-    PCB_TABLE table( &brd, 0 );
+    BOARD     board;
+    PCB_TABLE table( &board, 0 );
 
     auto checkColor =
             [&]( const COLOR4D& aColor, const wxString& aExpectedCss )
@@ -402,8 +404,8 @@ BOOST_AUTO_TEST_CASE( IntrospectedPropertyAvailability )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD brd;
-    ZONE  zone( &brd );
+    BOARD board;
+    ZONE  zone( &board );
 
     zone.SetLayer( F_Cu );
     zone.SetAssignedPriority( 7 );
@@ -422,21 +424,21 @@ BOOST_AUTO_TEST_CASE( InNetChainClassWildcard )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD brd;
+    BOARD board;
 
-    std::shared_ptr<NET_SETTINGS> netSettings = brd.GetDesignSettings().m_NetSettings;
+    std::shared_ptr<NET_SETTINGS> netSettings = board.GetDesignSettings().m_NetSettings;
     netSettings->SetNetChainClass( wxT( "ChainHS" ), wxT( "HighSpeed" ) );
 
-    NETINFO_ITEM* netUnclassified = new NETINFO_ITEM( &brd, "netA", 1 );
-    NETINFO_ITEM* netClassified   = new NETINFO_ITEM( &brd, "netB", 2 );
-    NETINFO_ITEM* netNoChain      = new NETINFO_ITEM( &brd, "netC", 3 );
+    NETINFO_ITEM* netUnclassified = new NETINFO_ITEM( &board, "netA", 1 );
+    NETINFO_ITEM* netClassified   = new NETINFO_ITEM( &board, "netB", 2 );
+    NETINFO_ITEM* netNoChain      = new NETINFO_ITEM( &board, "netC", 3 );
 
     netUnclassified->SetNetChain( wxT( "ChainOrphan" ) );
     netClassified->SetNetChain( wxT( "ChainHS" ) );
 
-    PCB_TRACK trackUnclassified( &brd );
-    PCB_TRACK trackClassified( &brd );
-    PCB_TRACK trackNoChain( &brd );
+    PCB_TRACK trackUnclassified( &board );
+    PCB_TRACK trackClassified( &board );
+    PCB_TRACK trackNoChain( &board );
 
     trackUnclassified.SetNet( netUnclassified );
     trackClassified.SetNet( netClassified );
@@ -462,8 +464,8 @@ BOOST_AUTO_TEST_CASE( StackedMicroviaExpression )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD brd;
-    brd.SetCopperLayerCount( 4 );
+    BOARD board;
+    board.SetCopperLayerCount( 4 );
 
     auto microvia = []( BOARD* aBoard, const VECTOR2I& aPos, PCB_LAYER_ID aTop, PCB_LAYER_ID aBottom )
     {
@@ -482,18 +484,18 @@ BOOST_AUTO_TEST_CASE( StackedMicroviaExpression )
     VECTOR2I origin( 0, 0 );
     VECTOR2I away( pcbIUScale.mmToIU( 10 ), 0 );
 
-    PCB_VIA* upperHop = microvia( &brd, origin, F_Cu, In1_Cu );
-    PCB_VIA* lowerHop = microvia( &brd, origin, In1_Cu, In2_Cu );
-    PCB_VIA* lone = microvia( &brd, away, F_Cu, In1_Cu );
+    PCB_VIA* upperHop = microvia( &board, origin, F_Cu, In1_Cu );
+    PCB_VIA* lowerHop = microvia( &board, origin, In1_Cu, In2_Cu );
+    PCB_VIA* lone = microvia( &board, away, F_Cu, In1_Cu );
 
-    PCB_VIA* through = new PCB_VIA( &brd );
+    PCB_VIA* through = new PCB_VIA( &board );
 
     through->SetViaType( VIATYPE::THROUGH );
     through->SetPosition( origin );
     through->SetLayerPair( F_Cu, B_Cu );
     through->SetWidth( PADSTACK::ALL_LAYERS, pcbIUScale.mmToIU( 0.6 ) );
     through->SetDrill( pcbIUScale.mmToIU( 0.3 ) );
-    brd.Add( through );
+    board.Add( through );
 
     // Both hops of a stack are in it, not just the one on top.
     testEvalExpr( wxT( "A.isStackedVia()" ), VAL( 1.0 ), upperHop, upperHop );
@@ -509,8 +511,8 @@ BOOST_AUTO_TEST_CASE( StackedMicroviaExpression )
     testEvalExpr( wxT( "A.isMicroVia() && !A.isStackedVia()" ), VAL( 1.0 ), lone, lone );
 
     // The relation is cached for the whole board, so an edit has to drop it.
-    PCB_VIA* landing = microvia( &brd, away, In1_Cu, In2_Cu );
-    brd.IncrementTimeStamp();
+    PCB_VIA* landing = microvia( &board, away, In1_Cu, In2_Cu );
+    board.IncrementTimeStamp();
 
     testEvalExpr( wxT( "A.isStackedVia()" ), VAL( 1.0 ), lone, lone );
     testEvalExpr( wxT( "A.isStackedVia()" ), VAL( 1.0 ), landing, landing );
@@ -521,9 +523,9 @@ BOOST_AUTO_TEST_CASE( ParentNavigation )
     PROPERTY_MANAGER& propMgr = PROPERTY_MANAGER::Instance();
     propMgr.Rebuild();
 
-    BOARD brd;
+    BOARD board;
 
-    FOOTPRINT fp( &brd );
+    FOOTPRINT fp( &board );
     fp.SetReference( wxT( "J1" ) );
 
     // A text item living inside the footprint.  Its direct parent is the footprint, so
@@ -567,9 +569,9 @@ BOOST_AUTO_TEST_CASE( PropertyParentFallback )
 {
     PROPERTY_MANAGER::Instance().Rebuild();
 
-    BOARD brd;
+    BOARD board;
 
-    FOOTPRINT fp( &brd );
+    FOOTPRINT fp( &board );
     fp.SetReference( wxT( "J1" ) );
 
     PCB_TEXT* text = new PCB_TEXT( &fp );
@@ -585,9 +587,9 @@ BOOST_AUTO_TEST_CASE( BoolPropertyEvaluation )
 {
     PROPERTY_MANAGER::Instance().Rebuild();
 
-    BOARD brd;
+    BOARD board;
 
-    FOOTPRINT fp( &brd );
+    FOOTPRINT fp( &board );
 
     testEvalExpr( wxT( "A.Do_not_Populate == 0" ), VAL( 1.0 ), &fp, &fp );
 
@@ -602,23 +604,23 @@ BOOST_AUTO_TEST_CASE( VariantAwareEvaluation )
 {
     PROPERTY_MANAGER::Instance().Rebuild();
 
-    BOARD brd;
+    BOARD board;
 
-    FOOTPRINT fp( &brd );
+    FOOTPRINT fp( &board );
     fp.SetValue( wxT( "BaseVal" ) );
 
     FOOTPRINT_VARIANT* variant = fp.AddVariant( wxT( "V1" ) );
     variant->SetDNP( true );
     variant->SetFieldValue( wxT( "Value" ), wxT( "VariantVal" ) );
 
-    brd.AddVariant( wxT( "V1" ) );
-    brd.SetCurrentVariant( wxT( "V1" ) );
+    board.AddVariant( wxT( "V1" ) );
+    board.SetCurrentVariant( wxT( "V1" ) );
 
     testEvalExpr( wxT( "A.Do_not_Populate == 1" ),              VAL( 1.0 ), &fp, &fp );
     testEvalExpr( wxT( "A.getField('Value') == 'VariantVal'" ), VAL( 1.0 ), &fp, &fp );
 
     // Without a current variant the base values apply.
-    brd.SetCurrentVariant( wxEmptyString );
+    board.SetCurrentVariant( wxEmptyString );
 
     testEvalExpr( wxT( "A.Do_not_Populate == 0" ),           VAL( 1.0 ), &fp, &fp );
     testEvalExpr( wxT( "A.getField('Value') == 'BaseVal'" ), VAL( 1.0 ), &fp, &fp );
@@ -643,6 +645,34 @@ BOOST_AUTO_TEST_CASE( FieldAliasNormalization )
 
     BOOST_CHECK_EQUAL( normalizeQueryFieldAliases( wxS( "A.My_Field == 'X'" ), { customField } ),
                        wxS( "A.getField('My Field') == 'X'" ) );
+
+    // A name that cannot be escaped into a literal is left for the compiler to report.
+    PROPERTY_ROW_DATA trailingBackslash;
+    trailingBackslash.propertyName = wxS( "Path\\" );
+    trailingBackslash.property = nullptr;
+    trailingBackslash.matchMode = PROPERTY_MATCH_MODE::MATCHING;
+    trailingBackslash.isMixed = false;
+
+    BOOST_CHECK_EQUAL( normalizeQueryFieldAliases( wxS( "A.Path\\ == 'X'" ), { trailingBackslash } ),
+                       wxS( "A.Path\\ == 'X'" ) );
+}
+
+
+BOOST_AUTO_TEST_CASE( RenamedLayerMatchesEitherName )
+{
+    PROPERTY_MANAGER::Instance().Rebuild();
+
+    BOARD board;
+    board.SetLayerName( F_Cu, wxT( "Top Copper" ) );
+
+    // The editor registers the board name alongside the canonical one on every stackup change.
+    ENUM_MAP<PCB_LAYER_ID>::Instance().Map( F_Cu, board.GetLayerName( F_Cu ) );
+
+    PCB_SHAPE shape( &board, SHAPE_T::SEGMENT );
+    shape.SetLayer( F_Cu );
+
+    testEvalExpr( wxT( "A.Layer == 'Top Copper'" ), VAL( 1.0 ), &shape, &shape );
+    testEvalExpr( wxT( "A.Layer == 'F.Cu'" ), VAL( 1.0 ), &shape, &shape );
 }
 
 
@@ -668,8 +698,8 @@ BOOST_AUTO_TEST_CASE( LayerReceiverLayerField )
     compiler.Compile( wxT( "L.Layer == '*.Paste'" ), &ucode, &preflight );
     BOOST_REQUIRE( !compiler.IsErrorPending() );
 
-    BOARD           brd;
-    PCB_TRACK       track( &brd );
+    BOARD           board;
+    PCB_TRACK       track( &board );
     PCBEXPR_CONTEXT paste( NULL_CONSTRAINT, F_Paste );
     PCBEXPR_CONTEXT copper( NULL_CONSTRAINT, F_Cu );
 
@@ -688,8 +718,8 @@ BOOST_AUTO_TEST_CASE( DynamicCourtyardArgument )
     BOARD board;
     FOOTPRINT* target = new FOOTPRINT( &board );
     target->SetReference( wxS( "U1" ) );
-    KI_TEST::DrawRect( *target, { 0, 0 }, { pcbIUScale.mmToIU( 4 ), pcbIUScale.mmToIU( 4 ) },
-                      0, pcbIUScale.mmToIU( 0.05 ), F_CrtYd );
+    KI_TEST::DrawRect( *target, { 0, 0 }, { pcbIUScale.mmToIU( 4 ), pcbIUScale.mmToIU( 4 ) }, 0,
+                       pcbIUScale.mmToIU( 0.05 ), F_CrtYd );
     board.Add( target );
 
     FOOTPRINT* other = new FOOTPRINT( &board );
@@ -705,10 +735,9 @@ BOOST_AUTO_TEST_CASE( DynamicCourtyardArgument )
     PCB_TEXT targetChild( target );
     PCB_TEXT otherChild( other );
 
-    for( const wxString& expression : {
-                 wxString( "A.intersectsFrontCourtyard(B.Parent)" ),
-                 wxString( "A.intersectsCourtyard(B.Parent.Reference)" ),
-                 wxString( "A.intersectsFrontCourtyard(B.Parent.getField('Reference'))" ) } )
+    for( const wxString& expression : { wxString( "A.intersectsFrontCourtyard(B.Parent)" ),
+                                        wxString( "A.intersectsCourtyard(B.Parent.Reference)" ),
+                                        wxString( "A.intersectsFrontCourtyard(B.Parent.getField('Reference'))" ) } )
     {
         BOOST_TEST_CONTEXT( expression )
         {
@@ -766,7 +795,11 @@ BOOST_AUTO_TEST_CASE( ExpressionStackCapacity )
         code.AddOp( new LIBEVAL::UOP( TR_OP_ADD ) );
 
     wxString error;
-    context.SetErrorCallback( [&]( const wxString& aMessage, int ) { error = aMessage; } );
+    context.SetErrorCallback(
+            [&]( const wxString& aMessage, int )
+            {
+                error = aMessage;
+            } );
 
     BOOST_CHECK_EQUAL( code.Run( &context )->AsDouble(), LIBEVAL::CONTEXT::STACK_CAPACITY );
     BOOST_CHECK( error.IsEmpty() );
@@ -810,8 +843,7 @@ BOOST_AUTO_TEST_CASE( ExpressionStackOverflow )
 
     PCBEXPR_COMPILER compiler( new PCBEXPR_UNIT_RESOLVER() );
     PCBEXPR_UCODE    dynamicCode;
-    wxString         expression = wxS( "A.Layer == 'F.Cu' && A.existsOnLayer(B.Layer, " )
-                                   + args + wxS( ")" );
+    wxString         expression = wxS( "A.Layer == 'F.Cu' && A.existsOnLayer(B.Layer, " ) + args + wxS( ")" );
 
     BOOST_CHECK( !compiler.Compile( expression, &dynamicCode, &preflight ) );
 

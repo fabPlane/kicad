@@ -150,7 +150,7 @@ DIALOG_PLOT::DIALOG_PLOT( PCB_EDIT_FRAME* aEditFrame, wxWindow* aParent, JOB_EXP
     else
     {
         m_outputPath->SetupPathHandlers(
-                [&]( const wxString& aRawPath )
+                [this]( const wxString& aRawPath )
                 {
                     std::function<bool( wxString* )> textResolver =
                             [&]( wxString* token ) -> bool
@@ -160,7 +160,8 @@ DIALOG_PLOT::DIALOG_PLOT( PCB_EDIT_FRAME* aEditFrame, wxWindow* aParent, JOB_EXP
 
                     return ExpandPathVariables( aRawPath, &Prj(), &textResolver );
                 },
-                Prj().GetProjectPath() );
+                // Plotting is done relative to board path, not project path
+                wxFileName( m_editFrame->GetBoard()->GetFileName() ).GetPathWithSep() );
 
         m_plotOpts = m_editFrame->GetPlotSettings();
         m_messagesPanel->SetFileName( Prj().GetProjectPath() + wxT( "report.txt" ) );
@@ -1551,7 +1552,14 @@ void DIALOG_PLOT::Plot( wxCommandEvent& event )
         bool plotAllLayersToOneFile = m_plotOpts.m_PDFSingle || m_plotOpts.GetDXFMultiLayeredExportOption();
         bool forceAllLayersToOnePage = false;
 
-        pcbPlotter.Plot( outputDir.GetPath(), layersToPlot, commonLayers, m_plotOpts.GetUseGerberProtelExtensions(),
+        if( plotAllLayersToOneFile )
+        {
+            wxFileName boardFn( boardFilename );
+            wxFileName outputFn( path, boardFn.GetName(), GetDefaultPlotExtension( m_plotOpts.GetFormat() ) );
+            path = outputFn.GetFullPath();
+        }
+
+        pcbPlotter.Plot( path, layersToPlot, commonLayers, m_plotOpts.GetUseGerberProtelExtensions(),
                          plotAllLayersToOneFile, forceAllLayersToOnePage );
     }
 }

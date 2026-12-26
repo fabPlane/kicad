@@ -57,6 +57,7 @@
 #include <pcb_text.h>
 #include <pcb_textbox.h>
 #include <pcb_track.h>
+#include <generators/pcb_via_stack.h>
 #include <pcbnew_id.h>
 #include <pcb_marker.h>
 #include <pcb_3d_body.h>
@@ -579,7 +580,8 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleSaveCopyOfDocument(
     if( aCtx.Request.has_options() )
         includeProject = aCtx.Request.options().include_project();
 
-    if( !pcbContext()->SavePcbCopy( boardPath.GetFullPath(), includeProject, /* aHeadless = */ true ) )
+    if( !pcbContext()->SavePcbCopy( boardPath.GetFullPath(), includeProject,
+                                    /* aHeadless = */ true, aCtx.Request.options().overwrite() ) )
     {
         ApiResponseStatus e;
         e.set_status( ApiStatusCode::AS_INTERNAL_ERROR );
@@ -723,7 +725,7 @@ HANDLER_RESULT<GetItemsResponse> API_HANDLER_PCB::handleGetItems( const HANDLER_
     for( const BOARD_ITEM* item : items )
     {
         google::protobuf::Any itemBuf;
-        item->Serialize( itemBuf );
+        SerializeApiItem( *item, itemBuf, aCtx.ActiveCapabilities );
         response.mutable_items()->Add( std::move( itemBuf ) );
     }
 
@@ -1171,6 +1173,25 @@ HANDLER_RESULT<BoardDesignRulesResponse> API_HANDLER_PCB::handleGetBoardDesignRu
         pair->mutable_via_gap()->set_value_nm( bds.m_DiffPairDimensionsList[ii].m_ViaGap );
     }
 
+    for( const VIA_STACK_PRESET& preset : bds.m_ViaStackPresets )
+    {
+        kiapi::board::PresetViaStack* stack = sizes->add_via_stacks();
+
+        stack->set_name( preset.m_Name.ToUTF8() );
+        stack->set_start_layer( ToProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>(
+                preset.m_StartLayer ) );
+        stack->set_end_layer( ToProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>(
+                preset.m_EndLayer ) );
+        stack->set_style( ToProtoEnum<VIA_STACK_STYLE, kiapi::board::types::ViaStackStyle>(
+                preset.m_Staggered ? VIA_STACK_STYLE::STAGGERED : VIA_STACK_STYLE::STACKED ) );
+        stack->mutable_via_size()->set_value_nm( preset.m_ViaSize );
+        stack->mutable_via_drill()->set_value_nm( preset.m_ViaDrill );
+        stack->set_use_netclass( preset.m_UseNetclass );
+        stack->set_filled( preset.m_Filled );
+        stack->set_capped( preset.m_Capped );
+        stack->mutable_pitch()->set_value_nm( preset.m_Pitch );
+    }
+
     kiapi::board::SolderMaskPasteDefaults* maskPaste = rules->mutable_solder_mask_paste();
 
     maskPaste->mutable_mask_expansion()->set_value_nm( bds.m_SolderMaskExpansion );
@@ -1325,6 +1346,30 @@ HANDLER_RESULT<BoardDesignRulesResponse> API_HANDLER_PCB::handleSetBoardDesignRu
                     static_cast<int>( pair.gap().value_nm() ),
                     static_cast<int>( pair.via_gap().value_nm() ) );
         }
+
+        newSettings.m_ViaStackPresets.clear();
+
+        for( const kiapi::board::PresetViaStack& stack : rules.predefined_sizes().via_stacks() )
+        {
+            VIA_STACK_PRESET preset;
+
+            preset.m_Name = wxString::FromUTF8( stack.name() );
+            preset.m_StartLayer = FromProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>(
+                    stack.start_layer() );
+            preset.m_EndLayer = FromProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>(
+                    stack.end_layer() );
+            preset.m_Staggered =
+                    FromProtoEnum<VIA_STACK_STYLE, kiapi::board::types::ViaStackStyle>(
+                            stack.style() ) == VIA_STACK_STYLE::STAGGERED;
+            preset.m_ViaSize = static_cast<int>( stack.via_size().value_nm() );
+            preset.m_ViaDrill = static_cast<int>( stack.via_drill().value_nm() );
+            preset.m_UseNetclass = stack.use_netclass();
+            preset.m_Filled = stack.has_filled() ? stack.filled() : true;
+            preset.m_Capped = stack.capped();
+            preset.m_Pitch = static_cast<int>( stack.pitch().value_nm() );
+
+            newSettings.m_ViaStackPresets.push_back( preset );
+        }
     }
 
     if( rules.has_solder_mask_paste() )
@@ -1440,7 +1485,8 @@ HANDLER_RESULT<BoardDesignRulesResponse> API_HANDLER_PCB::handleSetBoardDesignRu
 
     bumpRevision();
 
-    HANDLER_CONTEXT<GetBoardDesignRules> getCtx = { aCtx.ClientName, GetBoardDesignRules() };
+    HANDLER_CONTEXT<GetBoardDesignRules> getCtx = { aCtx.ClientName, GetBoardDesignRules(),
+                                                    aCtx.ActiveCapabilities };
     *getCtx.Request.mutable_board() = aCtx.Request.board();
 
     publishProjectChanged( kiapi::common::events::PCK_SETTINGS, aCtx.ClientName );
@@ -1631,7 +1677,8 @@ HANDLER_RESULT<CustomRulesResponse> API_HANDLER_PCB::handleSetCustomDesignRules(
     file.Close();
     bumpRevision();
 
-    HANDLER_CONTEXT<GetCustomDesignRules> getCtx = { aCtx.ClientName, GetCustomDesignRules() };
+    HANDLER_CONTEXT<GetCustomDesignRules> getCtx = { aCtx.ClientName, GetCustomDesignRules(),
+                                                     aCtx.ActiveCapabilities };
     *getCtx.Request.mutable_board() = aCtx.Request.board();
     publishProjectChanged( kiapi::common::events::PCK_SETTINGS, aCtx.ClientName );
 
@@ -2209,7 +2256,13 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleRefillZones( const HANDLER_CONTEXT<
         {
             // Headless sessions have no event loop to defer to; fill synchronously through the
             // same tool the CLI jobs use.
-            mgr->GetTool<ZONE_FILLER_TOOL>()->FillAllZones( nullptr, nullptr, true );
+            if( !mgr->GetTool<ZONE_FILLER_TOOL>()->FillAllZones( nullptr, nullptr, true ) )
+            {
+                ApiResponseStatus e;
+                e.set_status( ApiStatusCode::AS_UNKNOWN );
+                e.set_error_message( "zone fill failed" );
+                return tl::unexpected( e );
+            }
         }
     }
     else
@@ -4282,9 +4335,29 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleSetCurrentVariant( const HANDLER_CO
     wxString varName = aCtx.Request.has_name() ? wxString::FromUTF8( aCtx.Request.name() ) : wxString();
 
     if( frame() )
+    {
         frame()->SetCurrentVariant( varName );
+    }
     else
+    {
+        const wxString              previousVariant = board->GetCurrentVariant();
+        std::shared_ptr<DRC_ENGINE> drcEngine = board->GetDesignSettings().m_DRCEngine;
+
         board->SetCurrentVariant( varName );
+
+        // Rules expand ${VARIANT} and ${VARIANT_DESC} at compile time
+        if( drcEngine && board->GetCurrentVariant() != previousVariant )
+        {
+            try
+            {
+                drcEngine->InitEngine( board->GetDesignRulesPath() );
+            }
+            catch( const PARSE_ERROR& )
+            {
+                // Reported when DRC runs, as for a board loaded with broken rules
+            }
+        }
+    }
 
     bumpRevision();
     publishProjectChanged( kiapi::common::events::PCK_VARIANTS, aCtx.ClientName );
@@ -5439,7 +5512,7 @@ API_HANDLER_PCB::handlePlaceFootprintFromLibrary( const HANDLER_CONTEXT<PlaceFoo
 
     PlaceFromLibraryResponse response;
     response.mutable_header()->CopyFrom( aCtx.Request.header() );
-    placed->Serialize( *response.mutable_item() );
+    SerializeApiItem( *placed, *response.mutable_item(), aCtx.ActiveCapabilities );
 
     return response;
 }

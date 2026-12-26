@@ -2475,12 +2475,14 @@ int ROUTER_TOOL::SpreadTracks( const TOOL_EVENT& aEvent )
     auto loadTrackItems =
             [&]()
             {
+                trackItems.Clear();
+
                 for( EDA_ITEM* item : curSelection.GetItemsSortedBySelectionOrder() )
                 {
                     if( item->Type() == PCB_TRACE_T || item->Type() == PCB_ARC_T )
                     {
-                        auto       bitem = static_cast<BOARD_CONNECTED_ITEM*>( item );
-                        PNS::ITEM* ritem = m_router->GetWorld()->FindItemByParent( bitem );
+                        BOARD_CONNECTED_ITEM* bitem = static_cast<BOARD_CONNECTED_ITEM*>( item );
+                        PNS::ITEM*            ritem = m_router->GetWorld()->FindItemByParent( bitem );
 
                         if( ritem )
                             trackItems.Add( ritem );
@@ -2522,10 +2524,10 @@ int ROUTER_TOOL::SpreadTracks( const TOOL_EVENT& aEvent )
         else if( evt->Action() == TA_UNDO_REDO_PRE )
         {
             m_router->ClearWorld();
-            loadTrackItems();
+            trackItems.Clear();
         }
         else if( evt->Action() == TA_UNDO_REDO_POST
-                 || ( evt->Action() == TA_MODEL_CHANGE && !isWorldInSync() ) )
+                 || ( pickingStartPoint && evt->Action() == TA_MODEL_CHANGE && !isWorldInSync() ) )
         {
             m_router->SyncWorld();
             loadTrackItems();
@@ -2560,6 +2562,8 @@ int ROUTER_TOOL::SpreadTracks( const TOOL_EVENT& aEvent )
                     m_cancelled = true;
                     break;
                 }
+
+                frame->UndoRedoBlock( true );
             }
         }
         else if( evt->IsClick( BUT_RIGHT ) )
@@ -2577,6 +2581,10 @@ int ROUTER_TOOL::SpreadTracks( const TOOL_EVENT& aEvent )
         else if( evt->IsAction( &ACT_DecreaseSpreadingDistance ) )
         {
             onSpreadTracksIncDecDistance( *evt, false );
+        }
+        else if( ZONE_FILLER_TOOL::IsZoneFillAction( evt ) )
+        {
+            wxBell();
         }
         else
         {
@@ -2612,6 +2620,7 @@ int ROUTER_TOOL::SpreadTracks( const TOOL_EVENT& aEvent )
 
     m_startItem = nullptr;
 
+    frame->UndoRedoBlock( false );
     setSelectableItemMask( PNS::ITEM::ANY_T );
     controls->ForceCursorPosition( false );
     highlightNets( false );
@@ -3350,7 +3359,7 @@ int ROUTER_TOOL::InlineDrag( const TOOL_EVENT& aEvent )
 
     int dragMode = aEvent.Parameter<int> ();
 
-    if( !footprints.empty() || !freePads.empty() || blockDrag )
+    if( !footprints.empty() || !freePads.empty() )
         dragMode &= ~PNS::DM_FREE_ANGLE;
 
     if( blockDrag )

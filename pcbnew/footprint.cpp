@@ -80,6 +80,7 @@
 #include <api/api_pcb_utils.h>
 #include <properties/property.h>
 #include <properties/property_mgr.h>
+#include <connectivity/connectivity_data.h>
 
 
 class PCB_FOOTPRINT_FIELD_PROPERTY : public PROPERTY_BASE
@@ -492,7 +493,44 @@ std::vector<PROPERTY_BASE*> FOOTPRINT::GetDynamicProperties() const
 
 void FOOTPRINT::Serialize( google::protobuf::Any &aContainer ) const
 {
+    Serialize( aContainer, false );
+}
+
+
+void FOOTPRINT::Serialize( google::protobuf::Any &aContainer, bool aLocalCoordinates ) const
+{
     using namespace kiapi::board;
+
+    if( aLocalCoordinates && !m_transform.IsIdentity() )
+    {
+        FOOTPRINT normalized( *this );
+
+        if( !normalized.m_transform.HasUnitScale() )
+            normalized.SetTransformScale( 1.0, 1.0 );
+
+        if( normalized.m_transform.GetTranslate() != VECTOR2I( 0, 0 ) )
+            normalized.SetPosition( VECTOR2I( 0, 0 ) );
+
+        if( !normalized.m_transform.GetRotate().IsZero() )
+            normalized.SetOrientation( ANGLE_0 );
+
+        normalized.Serialize( aContainer, false );
+
+        types::FootprintInstance message;
+
+        if( aContainer.UnpackTo( &message ) )
+        {
+            message.mutable_position()->set_x_nm( GetPosition().x );
+            message.mutable_position()->set_y_nm( GetPosition().y );
+            message.mutable_orientation()->set_value_degrees( GetOrientationDegrees() );
+
+            if( !aContainer.PackFrom( message ) )
+                wxFAIL_MSG( wxT( "Failed to pack FOOTPRINT" ) );
+        }
+
+        return;
+    }
+
     types::FootprintInstance footprint;
 
     footprint.mutable_id()->set_value( m_Uuid.AsStdString() );
@@ -829,6 +867,14 @@ bool FOOTPRINT::DeserializeDefinition( const kiapi::board::types::Footprint& aIn
             continue;
         }
 
+        if( *type == PCB_DIMENSION_T )
+        {
+            types::Dimension dimension;
+
+            if( itemMsg.UnpackTo( &dimension ) )
+                type = DimensionTypeFromProto( dimension );
+        }
+
         std::unique_ptr<BOARD_ITEM> item = CreateItemForType( *type, this );
 
         if( item && item->Deserialize( itemMsg ) )
@@ -841,6 +887,12 @@ bool FOOTPRINT::DeserializeDefinition( const kiapi::board::types::Footprint& aIn
 
 bool FOOTPRINT::Deserialize( const google::protobuf::Any &aContainer )
 {
+    return Deserialize( aContainer, false );
+}
+
+
+bool FOOTPRINT::Deserialize( const google::protobuf::Any &aContainer, bool aLocalCoordinates )
+{
     using namespace kiapi::board;
     types::FootprintInstance footprint;
 
@@ -848,8 +900,17 @@ bool FOOTPRINT::Deserialize( const google::protobuf::Any &aContainer )
         return false;
 
     SetUuidDirect( KIID( footprint.id().value() ) );
-    SetPosition( VECTOR2I( footprint.position().x_nm(), footprint.position().y_nm() ) );
-    SetOrientationDegrees( footprint.orientation().value_degrees() );
+
+    if( !aLocalCoordinates )
+    {
+        SetPosition( VECTOR2I( footprint.position().x_nm(), footprint.position().y_nm() ) );
+        SetOrientationDegrees( footprint.orientation().value_degrees() );
+    }
+    else
+    {
+        m_transform = TRANSFORM_TRS();
+    }
+
     SetLayer( FromProtoEnum<PCB_LAYER_ID, types::BoardLayer>( footprint.layer() ) );
     SetLocked( footprint.locked() == kiapi::common::types::LockedState::LS_LOCKED );
 
@@ -997,6 +1058,12 @@ bool FOOTPRINT::Deserialize( const google::protobuf::Any &aContainer )
             unit.m_pins.emplace_back( wxString::FromUTF8( pinNumber ) );
 
         m_unitInfo.push_back( std::move( unit ) );
+    }
+
+    if( aLocalCoordinates )
+    {
+        SetPosition( VECTOR2I( footprint.position().x_nm(), footprint.position().y_nm() ) );
+        SetOrientationDegrees( footprint.orientation().value_degrees() );
     }
 
     return true;
@@ -2056,6 +2123,9 @@ void FOOTPRINT::Add( BOARD_ITEM* aBoardItem, ADD_MODE aMode, bool aSkipConnectiv
     if( BOARD* board = GetBoard(); board && board->IsItemIndexedById( this ) )
     {
         board->CacheItemSubtreeById( *aBoardItem );
+
+        if( !aSkipConnectivity )
+            board->GetConnectivity()->Add( aBoardItem );
 
         // A pad arriving here never passes through BOARD::Add, so this is the only chance to
         // invalidate the drill caches
@@ -3581,7 +3651,7 @@ void FOOTPRINT::Rotate( const VECTOR2I& aRotCentre, const EDA_ANGLE& aAngle )
 
 void FOOTPRINT::SetLayerAndFlip( PCB_LAYER_ID aLayer )
 {
-    wxASSERT( aLayer == F_Cu || aLayer == B_Cu );
+    wxCHECK( IsExternalCopperLayer( aLayer ), /* void */ );
 
     if( aLayer != GetLayer() )
         Flip( GetPosition(), FLIP_DIRECTION::LEFT_RIGHT );
@@ -4085,7 +4155,7 @@ BOARD_ITEM* FOOTPRINT::DuplicateItem( bool addToParentGroup, BOARD_COMMIT* aComm
     {
         PCB_GROUP* group = static_cast<const PCB_GROUP*>( aItem )->DeepDuplicate( addToParentGroup, aCommit );
 
-        if( addToFootprint )
+        if( group && addToFootprint )
         {
             group->RunOnChildren(
                     [&]( BOARD_ITEM* aCurrItem )
@@ -4829,40 +4899,41 @@ bool FOOTPRINT::cmp_drawings::operator()( const BOARD_ITEM* itemA, const BOARD_I
 
 bool FOOTPRINT::cmp_pads::operator()( const PAD* aFirst, const PAD* aSecond ) const
 {
-    if( aFirst->GetNumber() != aSecond->GetNumber() )
-        return StrNumCmp( aFirst->GetNumber(), aSecond->GetNumber() ) < 0;
+    if( int cmp = StrNumCmpStrict( aFirst->GetNumber(), aSecond->GetNumber() ) )
+        return cmp < 0;
 
     if( std::optional<bool> cmp = cmp_points_opt( aFirst->GetFPRelativePosition(), aSecond->GetFPRelativePosition() ) )
         return *cmp;
 
     std::optional<bool> padCopperMatches;
 
-    // Pick the "most complex" padstack to iterate
-    const PAD* checkPad = aFirst;
+    auto compareLayer =
+            [&]( PCB_LAYER_ID aLayer )
+            {
+                if( aFirst->GetSize( aLayer ).x != aSecond->GetSize( aLayer ).x )
+                    padCopperMatches = aFirst->GetSize( aLayer ).x < aSecond->GetSize( aLayer ).x;
+                else if( aFirst->GetSize( aLayer ).y != aSecond->GetSize( aLayer ).y )
+                    padCopperMatches = aFirst->GetSize( aLayer ).y < aSecond->GetSize( aLayer ).y;
+                else if( aFirst->GetShape( aLayer ) != aSecond->GetShape( aLayer ) )
+                    padCopperMatches = aFirst->GetShape( aLayer ) < aSecond->GetShape( aLayer );
+            };
 
-    if( aSecond->Padstack().Mode() == PADSTACK::MODE::CUSTOM
-        || ( aSecond->Padstack().Mode() == PADSTACK::MODE::FRONT_INNER_BACK &&
-             aFirst->Padstack().Mode() == PADSTACK::MODE::NORMAL ) )
-    {
-        checkPad = aSecond;
-    }
-
-    checkPad->Padstack().ForEachUniqueLayer(
-        [&]( PCB_LAYER_ID aLayer )
-        {
-            if( aFirst->GetSize( aLayer ).x != aSecond->GetSize( aLayer ).x )
-                padCopperMatches = aFirst->GetSize( aLayer ).x < aSecond->GetSize( aLayer ).x;
-            else if( aFirst->GetSize( aLayer ).y != aSecond->GetSize( aLayer ).y )
-                padCopperMatches = aFirst->GetSize( aLayer ).y < aSecond->GetSize( aLayer ).y;
-            else if( aFirst->GetShape( aLayer ) != aSecond->GetShape( aLayer ) )
-                padCopperMatches = aFirst->GetShape( aLayer ) < aSecond->GetShape( aLayer );
-        } );
+    // One fixed layer order for every padstack mode keeps the last difference transitive
+    for( PCB_LAYER_ID layer : LSET::AllCuMask().CuStack() )
+        compareLayer( layer );
 
     if( padCopperMatches.has_value() )
         return *padCopperMatches;
 
     if( aFirst->GetLayerSet() != aSecond->GetLayerSet() )
-        return aFirst->GetLayerSet().Seq() < aSecond->GetLayerSet().Seq();
+    {
+        const LSEQ firstLayers = aFirst->GetLayerSet().Seq();
+        const LSEQ secondLayers = aSecond->GetLayerSet().Seq();
+
+        // Sets of different bit length can hold the same layers
+        if( firstLayers != secondLayers )
+            return firstLayers < secondLayers;
+    }
 
     if( aFirst->m_Uuid != aSecond->m_Uuid )
         return aFirst->m_Uuid < aSecond->m_Uuid;
@@ -5001,22 +5072,22 @@ void FOOTPRINT::TransformPadsToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_ID aL
 void FOOTPRINT::TransformFPShapesToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_ID aLayer, int aClearance,
                                             int aError, ERROR_LOC aErrorLoc, bool aIncludeText,
                                             bool aIncludeShapes, bool aIncludePrivateItems,
-                                            const std::function<bool( const PCB_TEXT& )>& aTextFilter ) const
+                                            const std::function<bool( const BOARD_ITEM& )>& aItemFilter ) const
 {
     for( BOARD_ITEM* item : GraphicalItems() )
     {
         if( GetPrivateLayers().test( item->GetLayer() ) && !aIncludePrivateItems )
             continue;
 
+        if( aItemFilter && !aItemFilter( *item ) )
+            continue;
+
         if( item->Type() == PCB_TEXT_T && aIncludeText )
         {
             PCB_TEXT* text = static_cast<PCB_TEXT*>( item );
 
-            if( ( aLayer == UNDEFINED_LAYER || text->GetLayer() == aLayer )
-                    && ( !aTextFilter || aTextFilter( *text ) ) )
-            {
+            if( aLayer == UNDEFINED_LAYER || text->GetLayer() == aLayer )
                 text->TransformTextToPolySet( aBuffer, aClearance, aError, aErrorLoc );
-            }
         }
 
         if( item->Type() == PCB_TEXTBOX_T && aIncludeText )
@@ -5056,7 +5127,7 @@ void FOOTPRINT::TransformFPShapesToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_I
         for( const PCB_FIELD* field : m_fields )
         {
             if( ( aLayer == UNDEFINED_LAYER || field->GetLayer() == aLayer ) && field->IsVisible()
-                    && ( !aTextFilter || aTextFilter( *field ) ) )
+                    && ( !aItemFilter || aItemFilter( *field ) ) )
             {
                 field->TransformTextToPolySet( aBuffer, aClearance, aError, aErrorLoc );
             }

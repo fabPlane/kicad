@@ -184,7 +184,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::LAYERDEFS::Parse( XNODE* aNode, PARSER_CONTEXT*
                 if( !IsValidAttribute( xmlAttribute ) )
                     continue;
                 else
-                    m_LayerStack.push_back( (LAYER_ID) xmlAttribute->GetValue() );
+                    m_LayerStack.push_back( xmlAttribute->GetValue() );
             }
 
             CheckNoChildNodes( cNode );
@@ -203,8 +203,8 @@ void CADSTAR_PCB_ARCHIVE_PARSER::LAYERDEFS::Parse( XNODE* aNode, PARSER_CONTEXT*
         }
         else if( nodeName == wxT( "SWAPPAIR" ) )
         {
-            LAYER_ID layerId     = (LAYER_ID) GetXmlAttributeIDString( cNode, 0 );
-            LAYER_ID swapLayerId = (LAYER_ID) GetXmlAttributeIDString( cNode, 1 );
+            wxString layerId     = GetXmlAttributeIDString( cNode, 0 );
+            wxString swapLayerId = GetXmlAttributeIDString( cNode, 1 );
 
             m_Layers[layerId].m_SwapLayerID = swapLayerId;
         }
@@ -1073,7 +1073,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::COMPONENT_COPPER::Parse( XNODE* aNode, PARSER_C
                 if( !xmlAttribute->GetValue().ToLong( &padId ) )
                     THROW_PARSING_IO_ERROR( wxT( "ASSOCPIN" ), location );
 
-                m_AssociatedPadIDs.push_back( (PAD_ID) padId );
+                m_AssociatedPadIDs.push_back( padId );
             }
 
             CheckNoChildNodes( cNode );
@@ -1273,8 +1273,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::DIMENSION::ARROW::Parse( XNODE* aNode, PARSER_C
 }
 
 
-void CADSTAR_PCB_ARCHIVE_PARSER::DIMENSION::TEXTFORMAT::Parse( XNODE* aNode,
-                                                               PARSER_CONTEXT* aContext )
+void CADSTAR_PCB_ARCHIVE_PARSER::DIMENSION::TEXTFORMAT::Parse( XNODE* aNode, PARSER_CONTEXT* aContext )
 {
     wxASSERT( aNode->GetName() == wxT( "DIMTEXT" ) );
 
@@ -1308,8 +1307,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::DIMENSION::TEXTFORMAT::Parse( XNODE* aNode,
 }
 
 
-void CADSTAR_PCB_ARCHIVE_PARSER::DIMENSION::EXTENSION_LINE::Parse( XNODE* aNode,
-                                                                   PARSER_CONTEXT* aContext )
+void CADSTAR_PCB_ARCHIVE_PARSER::DIMENSION::EXTENSION_LINE::Parse( XNODE* aNode, PARSER_CONTEXT* aContext )
 {
     wxASSERT( aNode->GetName() == wxT( "EXTLINE" ) );
 
@@ -1450,7 +1448,8 @@ void CADSTAR_PCB_ARCHIVE_PARSER::DIMENSION::Parse( XNODE* aNode, PARSER_CONTEXT*
     wxASSERT( IsDimension( aNode ) );
 
     std::map<wxString, TYPE> typeMap = { { wxT( "LINEARDIM" ), TYPE::LINEARDIM },
-        { wxT( "LEADERDIM" ), TYPE::LEADERDIM }, { wxT( "ANGLEDIM" ), TYPE::ANGLEDIM } };
+                                         { wxT( "LEADERDIM" ), TYPE::LEADERDIM },
+                                         { wxT( "ANGLEDIM" ), TYPE::ANGLEDIM } };
 
     //make sure aNode is valid TYPE
     wxASSERT_MSG( typeMap.find( aNode->GetName() ) != typeMap.end(),
@@ -1939,8 +1938,8 @@ void CADSTAR_PCB_ARCHIVE_PARSER::COMPONENT::Parse( XNODE* aNode, PARSER_CONTEXT*
         }
         else if( cNodeName == wxT( "COMPPINLABEL" ) )
         {
-            PART_DEFINITION_PIN_ID pinID    = GetXmlAttributeIDLong( cNode, 0 );
-            wxString               pinLabel = GetXmlAttributeIDString( cNode, 1 );
+            long     pinID    = GetXmlAttributeIDLong( cNode, 0 );
+            wxString pinLabel = GetXmlAttributeIDString( cNode, 1 );
             m_PinLabels.insert( std::make_pair( pinID, pinLabel ) );
         }
         else if( cNodeName == wxT( "PADEXCEPTION" ) )
@@ -1960,8 +1959,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::COMPONENT::Parse( XNODE* aNode, PARSER_CONTEXT*
 }
 
 
-CADSTAR_PCB_ARCHIVE_PARSER::TESTLAND_SIDE CADSTAR_PCB_ARCHIVE_PARSER::ParseTestlandSide(
-        XNODE* aNode )
+CADSTAR_PCB_ARCHIVE_PARSER::TESTLAND_SIDE CADSTAR_PCB_ARCHIVE_PARSER::ParseTestlandSide( XNODE* aNode )
 {
     wxASSERT( aNode->GetName() == wxT( "TESTLAND" ) );
 
@@ -2000,8 +1998,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::PIN::Parse( XNODE* aNode, PARSER_CONTE
 }
 
 
-void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::JUNCTION_PCB::Parse( XNODE* aNode,
-                                                               PARSER_CONTEXT* aContext )
+void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::JUNCTION_PCB::Parse( XNODE* aNode, PARSER_CONTEXT* aContext )
 {
     ParseIdentifiers( aNode, aContext );
     XNODE* cNode = aNode->GetChildren();
@@ -2050,8 +2047,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::VIA::Parse( XNODE* aNode, PARSER_CONTE
 }
 
 
-void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::COPPER_TERMINAL::Parse( XNODE* aNode,
-                                                                  PARSER_CONTEXT* aContext )
+void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::COPPER_TERMINAL::Parse( XNODE* aNode, PARSER_CONTEXT* aContext )
 {
     wxASSERT( aNode->GetName() == wxT( "COPTERM" ) );
 
@@ -2061,8 +2057,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::COPPER_TERMINAL::Parse( XNODE* aNode,
 }
 
 
-XNODE* CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::ROUTE_VERTEX::Parse( XNODE* aNode,
-                                                                 PARSER_CONTEXT* aContext )
+XNODE* CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::ROUTE_VERTEX::Parse( XNODE* aNode, PARSER_CONTEXT* aContext )
 {
     XNODE* prevNode     = aNode;
     XNODE* nextNode     = aNode->GetNext();
@@ -2162,8 +2157,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::ROUTE::Parse( XNODE* aNode, PARSER_CON
 }
 
 
-void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::CONNECTION_PCB::Parse( XNODE* aNode,
-                                                                 PARSER_CONTEXT* aContext )
+void CADSTAR_PCB_ARCHIVE_PARSER::NET_PCB::CONNECTION_PCB::Parse( XNODE* aNode, PARSER_CONTEXT* aContext )
 {
     ParseIdentifiers( aNode, aContext );
 
@@ -2385,8 +2379,7 @@ void CADSTAR_PCB_ARCHIVE_PARSER::TEMPLATE::Parse( XNODE* aNode, PARSER_CONTEXT* 
 }
 
 
-void CADSTAR_PCB_ARCHIVE_PARSER::COPPER::NETREF::COPPER_TERM::Parse( XNODE* aNode,
-                                                                     PARSER_CONTEXT* aContext )
+void CADSTAR_PCB_ARCHIVE_PARSER::COPPER::NETREF::COPPER_TERM::Parse( XNODE* aNode, PARSER_CONTEXT* aContext )
 {
     wxASSERT( aNode->GetName() == wxT( "TERM" ) );
 

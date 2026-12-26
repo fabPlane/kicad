@@ -55,6 +55,7 @@ set( QA_PCBNEW_SRCS
     test_clip_line_to_pad.cpp
     test_clip_line_to_via.cpp
     test_component_classes.cpp
+    test_connectivity_arc_endpoint_in_pad.cpp
     test_connectivity_clusters.cpp
     test_via_validation.cpp
     test_convert_tool.cpp
@@ -91,6 +92,7 @@ set( QA_PCBNEW_SRCS
     test_ref_suffix_split.cpp
     test_footprint_rescue_layer.cpp
     test_board_net_settings_listener.cpp
+    test_remove_layer_items.cpp
     test_issue24735.cpp
     test_issue24901.cpp
     test_issue24967.cpp
@@ -102,6 +104,7 @@ set( QA_PCBNEW_SRCS
     test_issue25521.cpp
     test_issue25621_via_flashing_contact_layer.cpp
     test_issue25650_collinear_arc.cpp
+    test_issue26015.cpp
     test_fp_lib_load_save.cpp
     test_io_mgr.cpp
     test_ellipse_roundtrip.cpp
@@ -225,14 +228,12 @@ set( QA_PCBNEW_SRCS
     drc/test_drc_copper_sliver.cpp
     drc/test_drc_copper_thieving.cpp
     drc/test_solder_mask_bridging.cpp
-    drc/test_solder_mask_bridge_all_tracks.cpp
-    drc/test_solder_mask_track_to_pad.cpp
-    drc/test_drc_solder_mask_npth_bridge.cpp
     drc/test_drc_multi_netclasses.cpp
     drc/test_drc_skew.cpp
     drc/test_drc_component_classes.cpp
     drc/test_drc_incorrect_text_mirror.cpp
     drc/test_drc_schematic_parity_issue25687.cpp
+    drc/test_drc_isolated_copper_no_net.cpp
     drc/test_drc_text_var_issue24442.cpp
     drc/test_drc_starved_thermal.cpp
     drc/test_drc_orientation.cpp
@@ -250,33 +251,20 @@ set( QA_PCBNEW_SRCS
     drc/test_drc_length_item_order.cpp
     drc/test_drc_skew_arc.cpp
     drc/test_drc_linewidth.cpp
+    drc/test_drc_text_dims.cpp
     drc/test_drc_unconnected_items_exclusion_loss.cpp
     drc/test_drc_via_dangling.cpp
     drc/test_drc_keepout_disallow.cpp
+    drc/test_drc_enclosed_by_area_layer.cpp
     drc/test_drc_netclass_literal.cpp
     drc/test_drc_issue26076.cpp
     drc/test_drc_tuning_profiles.cpp
     drc/test_drc_creepage.cpp
-    drc/test_drc_creepage_issue20480.cpp
-    drc/test_drc_creepage_issue21482.cpp
-    drc/test_drc_creepage_issue23364.cpp
-    drc/test_drc_creepage_issue23389.cpp
-    drc/test_drc_creepage_issue23576.cpp
-    drc/test_drc_creepage_issue23658.cpp
-    drc/test_drc_creepage_issue23578.cpp
-    drc/test_drc_creepage_issue24286.cpp
-    drc/test_drc_creepage_issue24523.cpp
-    drc/test_drc_creepage_issue24543.cpp
-    drc/test_drc_creepage_issue24544.cpp
-    drc/test_drc_creepage_issue24524.cpp
-    drc/test_drc_creepage_issue24597.cpp
-    drc/test_drc_creepage_issue24853.cpp
     drc/test_drc_creepage_issue24875.cpp
     drc/test_drc_creepage_issue24885.cpp
     drc/test_drc_creepage_issue25439.cpp
     drc/test_drc_creepage_issue25821.cpp
     drc/test_drc_creepage_issue25458.cpp
-    drc/test_drc_creepage_circle_prune.cpp
     drc/test_creepage_engine_parity.cpp
     drc/test_creepage_engine_incremental.cpp
     drc/test_drc_copper_outside_board_issue14650.cpp

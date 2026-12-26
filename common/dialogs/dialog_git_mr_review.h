@@ -41,8 +41,8 @@ class KIGIT_COMMON;
 /**
  * Git PR-style branch comparison dialog (Phase 10).
  *
- * Each side picks a branch or tag, which fills the commit box beside it. The commit box holds
- * the ref that side compares, and also takes one typed or pasted in by hand. The dialog runs
+ * Each side picks a branch or tag, which fills the commit box beside it. The commit box names
+ * the commit that side compares, and also takes one typed or pasted in by hand. The dialog runs
  * KIGIT::CompareRefs() over the two refs to produce a changed-file list. Double-clicking a
  * file opens DIALOG_KICAD_DIFF preloaded with both blobs.
  *
@@ -71,16 +71,26 @@ private:
     {
         wxComboBox* refCombo = nullptr;
         wxComboBox* commitCombo = nullptr;
+        wxStaticText* subject = nullptr;
+        wxStaticText* meta = nullptr;
 
         KIGIT_QUERY query;
 
         /// Coalesces the reload while a ref is being typed into refCombo.
         std::unique_ptr<WX_DEBOUNCED_ACTION> reload;
 
-        /// The ref the commit list was built from, and the hash this dialog put in the box
-        /// for it. Together they tell a chosen commit from a left over one.
+        /// The ref the commit list was built from.
         wxString commitsFrom;
-        wxString filledHash;
+
+        /// The commits the list offers. The commit box's selection indexes this.
+        std::vector<KIGIT_COMMIT_INFO> commits;
+
+        /// What the commit box holds, and the commit it stands for.
+        wxString commitText;
+        wxString commitHash;
+
+        /// Whether the user picked that commit, or this dialog filled it in for commitsFrom.
+        bool commitPicked = false;
     };
 
     /// Wire both sides' boxes to the reads and the comparison they drive.
@@ -107,11 +117,14 @@ private:
      */
     void populateCommits( REF_SIDE& aSide );
 
-    /// Replace aSide's commit box text with the hash of the row just picked from its list.
-    void showPickedHash( REF_SIDE& aSide );
+    /// Show the hash of the row just picked from aSide's list, and remember the commit it names.
+    void notePickedRow( REF_SIDE& aSide );
+
+    /// Describe aCommit beside aSide's boxes, or clear that description when it is null.
+    void showCommit( REF_SIDE& aSide, const KIGIT_COMMIT_INFO* aCommit );
 
     /**
-     * The ref aSide compares: whatever its commit box holds, or the branch or tag beside it
+     * The ref aSide compares: the commit its box names, or the branch or tag beside it
      * when that box is empty.
      */
     wxString refFor( const REF_SIDE& aSide ) const;

@@ -164,22 +164,39 @@ BOOST_AUTO_TEST_CASE( ResaveKeepsFlattenedPolyArcs )
 }
 
 
-// Boards saved before the loaded points were kept lack the closing vertex the library still has
+// A footprint polygon that repeats its closing vertex is normalized on load from both board and
+// library files, so the library parity check does not report a mismatch for a duplicate point
 BOOST_AUTO_TEST_CASE( SavedPolyMatchesLibraryWithoutClosingVertex )
 {
-    std::unique_ptr<BOARD> board = KI_TEST::RequireBoardFromPcbnewQAData( "component_classes.kicad_pcb" );
-    PCB_SHAPE*             triangle =
-            dynamic_cast<PCB_SHAPE*>( board->ResolveItem( KIID( "f410c44d-8f16-44fd-a119-76d6c2be81cc" ), true ) );
+    const std::string dataDir = KI_TEST::GetPcbnewTestDataDir() + "issue25889/";
 
-    BOOST_REQUIRE( triangle && triangle->GetParentFootprint() );
-    BOOST_REQUIRE_EQUAL( triangle->GetLibPoly().TotalVertices(), 4 );
+    // This file is hand-edited to have a duplicate first vertex; don't re-save it in KiCad as it will be dropped.
+    std::unique_ptr<BOARD> board =
+            KI_TEST::ReadBoardFromFileOrStream( dataDir + "issue25889.kicad_pcb" );
 
-    FOOTPRINT*                 placed = triangle->GetParentFootprint();
-    std::unique_ptr<FOOTPRINT> library( static_cast<FOOTPRINT*>( placed->Duplicate( false ) ) );
+    BOOST_REQUIRE( board );
+    BOOST_REQUIRE_EQUAL( board->Footprints().size(), 1u );
 
-    // Resyncing from the board polygon gives the points the old writer saved
-    triangle->SetPolyShape( SHAPE_POLY_SET( triangle->GetPolyShape() ) );
+    FOOTPRINT* placed = board->Footprints().front();
+    PCB_SHAPE* boardPoly = dynamic_cast<PCB_SHAPE*>(
+            board->ResolveItem( KIID( "71908642-bc61-4e5e-8eff-5ca01d74e7dd" ), true ) );
 
-    BOOST_REQUIRE_EQUAL( triangle->GetLibPoly().TotalVertices(), 3 );
+    BOOST_REQUIRE( boardPoly );
+
+    BOOST_REQUIRE_EQUAL( boardPoly->GetPolyShape().TotalVertices(), 3 );
+    BOOST_REQUIRE_EQUAL( boardPoly->GetLibPoly().TotalVertices(), 3 );
+
+    // This file is hand-edited to have a duplicate first vertex; don't re-save it in KiCad as it will be dropped.
+    std::unique_ptr<FOOTPRINT> library = KI_TEST::ReadFootprintFromFile(
+            dataDir + "poly-with-duplicate-points.kicad_mod", wxS( "poly-with-duplicate-points" ) );
+
+    BOOST_REQUIRE( library );
+    BOOST_REQUIRE_EQUAL( library->GraphicalItems().size(), 1u );
+
+    PCB_SHAPE* libraryPoly = dynamic_cast<PCB_SHAPE*>( library->GraphicalItems().front() );
+    BOOST_REQUIRE( libraryPoly );
+    BOOST_CHECK_EQUAL( libraryPoly->GetPolyShape().TotalVertices(), 3 );
+    BOOST_CHECK_EQUAL( libraryPoly->GetLibPoly().TotalVertices(), 3 );
+
     BOOST_CHECK( !placed->FootprintNeedsUpdate( library.get(), BOARD_ITEM::COMPARE_FLAGS::DRC ) );
 }

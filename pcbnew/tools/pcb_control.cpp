@@ -1078,6 +1078,76 @@ static void recordPastedItems( TOOL_MANAGER* aToolMgr, const std::vector<BOARD_I
 }
 
 
+/**
+ * Discard pasted drill maps that were placed on a layer which already has one, along with any
+ * pasted group that this leaves empty.
+ *
+ * @return true if nothing pasted is left to add
+ */
+static bool discardClashingDrillMaps( TOOL_MANAGER* aToolMgr, BOARD* aBoard, BOARD_COMMIT& aCommit )
+{
+    PCB_SELECTION_TOOL*      selTool = aToolMgr->GetTool<PCB_SELECTION_TOOL>();
+    LSET                     mapLayers;
+    std::vector<BOARD_ITEM*> clashingMaps;
+
+    for( const BOARD_ITEM* item : aBoard->Drawings() )
+    {
+        if( item->Type() == PCB_DRILL_MAP_T )
+            mapLayers.set( item->GetLayer() );
+    }
+
+    for( const auto& [item, changeType] : aCommit.StagedItems() )
+    {
+        if( item->Type() != PCB_DRILL_MAP_T || ( changeType & CHT_TYPE ) != CHT_ADD )
+            continue;
+
+        BOARD_ITEM* map = static_cast<BOARD_ITEM*>( item );
+
+        if( mapLayers.test( map->GetLayer() ) )
+            clashingMaps.push_back( map );
+        else
+            mapLayers.set( map->GetLayer() );
+    }
+
+    const auto discard =
+            [&]( BOARD_ITEM* aItem )
+            {
+                if( selTool->GetSelection().Contains( aItem ) )
+                    aToolMgr->RunAction<EDA_ITEM*>( ACTIONS::unselectItem, aItem );
+
+                aCommit.RemoveOrDiscard( aItem );
+            };
+
+    for( BOARD_ITEM* map : clashingMaps )
+    {
+        EDA_GROUP* parent = map->GetParentGroup();
+
+        discard( map );
+
+        // Nested empty groups are saved as dangling member references
+        while( parent && parent->AsEdaItem()->Type() == PCB_GROUP_T && parent->GetItems().empty()
+               && ( aCommit.GetStatus( parent->AsEdaItem() ) & CHT_TYPE ) == CHT_ADD )
+        {
+            PCB_GROUP* emptied = static_cast<PCB_GROUP*>( parent );
+
+            parent = emptied->GetParentGroup();
+            discard( emptied );
+        }
+    }
+
+    if( clashingMaps.empty() )
+        return false;
+
+    const std::vector<std::pair<EDA_ITEM*, int>> staged = aCommit.StagedItems();
+
+    return std::none_of( staged.begin(), staged.end(),
+                         []( const std::pair<EDA_ITEM*, int>& aEntry )
+                         {
+                             return ( aEntry.second & CHT_TYPE ) == CHT_ADD;
+                         } );
+}
+
+
 int PCB_CONTROL::Paste( const TOOL_EVENT& aEvent )
 {
     // The viewer frames cannot paste
@@ -1191,7 +1261,7 @@ int PCB_CONTROL::Paste( const TOOL_EVENT& aEvent )
             // If it wasn't content, then paste as a text object.
             if( clipText.size() > static_cast<size_t>( ADVANCED_CFG::GetCfg().m_MaxPastedTextLength ) )
             {
-                int result = IsOK( m_frame, _( "Pasting a long text text string may be very slow.  "
+                int result = IsOK( m_frame, _( "Pasting a long text string may be very slow.  "
                                                "Do you want to continue?" ) );
                 if( !result )
                     return 0;
@@ -1415,6 +1485,11 @@ int PCB_CONTROL::Paste( const TOOL_EVENT& aEvent )
         m_frame->DisplayToolMsg( _( "Invalid clipboard contents" ) );
         break;
     }
+
+    // After placement, which can flip a map onto another layer. A paste left with nothing to add
+    // is reverted, since pushing it would only clear redo
+    if( !cancelled && discardClashingDrillMaps( m_toolMgr, board(), commit ) )
+        cancelled = true;
 
     if( cancelled )
         commit.Revert();
@@ -2035,6 +2110,24 @@ bool PCB_CONTROL::placeBoardItems( BOARD_COMMIT* aCommit, std::vector<BOARD_ITEM
                 idMap[oldUuid] = aItem->m_Uuid;
             };
 
+    // Zones are staged in the commit well after they are named, so the board alone cannot tell a
+    // copy apart from its siblings. Carry the names handed out in this batch alongside it.
+    std::set<wxString> claimedZoneNames;
+
+    auto zoneNameInUse = [&]( const wxString& aName )
+    {
+        if( claimedZoneNames.contains( aName ) )
+            return true;
+
+        for( const ZONE* zone : board()->Zones() )
+        {
+            if( zone->GetZoneName() == aName )
+                return true;
+        }
+
+        return false;
+    };
+
     for( BOARD_ITEM* item : aItems )
     {
         if( aIsNew )
@@ -2067,7 +2160,10 @@ bool PCB_CONTROL::placeBoardItems( BOARD_COMMIT* aCommit, std::vector<BOARD_ITEM
                 ZONE* zone = static_cast<ZONE*>( item );
 
                 if( !zone->GetZoneName().IsEmpty() )
-                    zone->SetZoneName( board()->GetUniqueZoneName( zone->GetZoneName() ) );
+                {
+                    zone->SetZoneName( BOARD::MakeUniqueZoneName( zone->GetZoneName(), zoneNameInUse ) );
+                    claimedZoneNames.insert( zone->GetZoneName() );
+                }
             }
         }
 
@@ -2901,7 +2997,8 @@ int PCB_CONTROL::UpdateMessagePanel( const TOOL_EVENT& aEvent )
                         // Use dynamic_cast to include PCB_GENERATORs.
                         else if( PCB_GROUP* group = dynamic_cast<PCB_GROUP*>( aItem ) )
                         {
-                            group->RunOnChildren( accumulateTrackLength, RECURSE_MODE::RECURSE );
+                            // The visitor descends into nested groups itself
+                            group->RunOnChildren( accumulateTrackLength, RECURSE_MODE::NO_RECURSE );
                         }
                         else
                         {
@@ -2951,7 +3048,8 @@ int PCB_CONTROL::UpdateMessagePanel( const TOOL_EVENT& aEvent )
 
                         if( PCB_GROUP* group = dynamic_cast<PCB_GROUP*>( aItem ) )
                         {
-                            group->RunOnChildren( accumulateArea, RECURSE_MODE::RECURSE );
+                            // The visitor descends into nested groups itself
+                            group->RunOnChildren( accumulateArea, RECURSE_MODE::NO_RECURSE );
                             return;
                         }
 

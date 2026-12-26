@@ -113,6 +113,7 @@ set( QA_COMMON_SRCS
     test_rc_tree_model.cpp
     test_refdes_utils.cpp
     test_reset_print_to_file.cpp
+    test_scintilla_tricks.cpp
     test_scoped_temp_path.cpp
     test_wx_data_view_hyperlink_renderer.cpp
     test_grid_helper.cpp
@@ -228,6 +229,8 @@ set( QA_COMMON_SRCS
 
     # Project template tests (PROJECT_TEMPLATE itself lives in the common library)
     test_project_template.cpp
+    test_project_tree_traverser.cpp
+    ${CMAKE_SOURCE_DIR}/kicad/project_tree_traverser.cpp
 
     # Project file tests
     test_import_proj_properties.cpp

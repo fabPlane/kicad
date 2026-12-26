@@ -309,25 +309,50 @@ bool SHAPE_ARC::Collide( const SEG& aSeg, int aClearance, int* aActual, VECTOR2I
     VECTOR2I center = GetCenter();
     double   radius = VECTOR2D( center - m_start ).EuclideanNorm();
 
-    // CIRCLE and SHAPE_CIRCLE store radius as int.  When the radius exceeds representable
-    // range, fall back to segment-based candidate generation to avoid integer overflow.
+    // CIRCLE and SHAPE_CIRCLE store radius as int.  When the radius exceeds representable range
+    // the arc stands in as its two chords, which makes this a segment to segment question.
     if( radius >= (double) std::numeric_limits<int>::max() / 2.0 )
     {
-        SEG arcSeg1( m_start, m_mid );
-        SEG arcSeg2( m_mid, m_end );
+        const SEG chords[2] = { SEG( m_start, m_mid ), SEG( m_mid, m_end ) };
 
-        std::vector<VECTOR2I> candidatePts;
-        candidatePts.push_back( aSeg.NearestPoint( m_start ) );
-        candidatePts.push_back( aSeg.NearestPoint( m_mid ) );
-        candidatePts.push_back( aSeg.NearestPoint( m_end ) );
-        candidatePts.push_back( arcSeg1.NearestPoint( aSeg.A ) );
-        candidatePts.push_back( arcSeg1.NearestPoint( aSeg.B ) );
-        candidatePts.push_back( arcSeg2.NearestPoint( aSeg.A ) );
-        candidatePts.push_back( arcSeg2.NearestPoint( aSeg.B ) );
-        candidatePts.push_back( aSeg.A );
-        candidatePts.push_back( aSeg.B );
+        ecoord   closestSq = std::numeric_limits<ecoord>::max();
+        ecoord   longestChordSq = 0;
+        VECTOR2I closest;
 
-        return collideClosestCandidate( *this, candidatePts, aClearance, aActual, aLocation );
+        for( const SEG& chord : chords )
+        {
+            VECTOR2I ptChord;
+            VECTOR2I ptSeg;
+            ecoord   distSq;
+
+            // Measures each candidate against the other segment
+            chord.NearestPoints( aSeg, ptChord, ptSeg, distSq );
+
+            if( distSq < closestSq )
+            {
+                closestSq = distSq;
+                closest = ptChord;
+            }
+
+            longestChordSq = std::max( longestChordSq, ( chord.B - chord.A ).SquaredEuclideanNorm() );
+        }
+
+        double halfChordSq = longestChordSq / 4.0;
+        double sagitta = halfChordSq / ( radius + sqrt( std::max( 0.0, radius * radius - halfChordSq ) ) );
+
+        int    allowance = (int) ceil( sagitta ) + m_width / 2;
+        ecoord limit = (ecoord) aClearance + allowance;
+
+        if( closestSq > limit * limit )
+            return false;
+
+        if( aActual )
+            *aActual = std::max( 0, KiROUND( std::sqrt( closestSq ) ) - allowance );
+
+        if( aLocation )
+            *aLocation = closest;
+
+        return true;
     }
 
     SHAPE_CIRCLE circle( center, radius );
@@ -521,6 +546,17 @@ VECTOR2I SHAPE_ARC::NearestPoint( const VECTOR2I& aP ) const
 }
 
 
+// Move aPt towards aTarget by aDist without passing it, so an overlap comes back as a
+// coincident pair instead of one point shifted past the other
+static void nudgeTowards( VECTOR2I& aPt, const VECTOR2I& aTarget, int aDist )
+{
+    if( aPt.SquaredDistance( aTarget ) <= SEG::Square( aDist ) )
+        aPt = aTarget;
+    else
+        aPt += ( aTarget - aPt ).Resize( aDist );
+}
+
+
 bool SHAPE_ARC::NearestPoints( const SHAPE_CIRCLE& aCircle, VECTOR2I& aPtA, VECTOR2I& aPtB,
                                int64_t& aDistSq ) const
 {
@@ -565,14 +601,8 @@ bool SHAPE_ARC::NearestPoints( const SHAPE_CIRCLE& aCircle, VECTOR2I& aPtA, VECT
         }
     }
 
-    // Adjust point A by half the arc width towards point B
-    VECTOR2I dir = ( aPtB - aPtA ).Resize( GetWidth() / 2 );
-    aPtA += dir;
-
-    if( aDistSq < SEG::Square( GetWidth() / 2 ) )
-        aDistSq = 0;
-    else
-        aDistSq = aPtA.SquaredDistance( aPtB );
+    nudgeTowards( aPtA, aPtB, GetWidth() / 2 );
+    aDistSq = aPtA.SquaredDistance( aPtB );
 
     return true;
 }
@@ -645,18 +675,8 @@ bool SHAPE_ARC::NearestPoints( const SEG& aSeg, VECTOR2I& aPtA, VECTOR2I& aPtB,
         }
     }
 
-    // A point inside the stroke touches the arc, so do not push point A past it
-    if( aDistSq < SEG::Square( GetWidth() / 2 ) )
-    {
-        aPtA = aPtB;
-        aDistSq = 0;
-    }
-    else
-    {
-        // Adjust point A by half the arc width towards point B
-        aPtA += ( aPtB - aPtA ).Resize( GetWidth() / 2 );
-        aDistSq = aPtA.SquaredDistance( aPtB );
-    }
+    nudgeTowards( aPtA, aPtB, GetWidth() / 2 );
+    aDistSq = aPtA.SquaredDistance( aPtB );
 
     return true;
 }
@@ -680,18 +700,9 @@ bool SHAPE_ARC::NearestPoints( const SHAPE_ARC& aArc, VECTOR2I& aPtA, VECTOR2I& 
     auto adjustForArcWidths =
             [&]()
             {
-                // Adjust point A by half the arc-width towards point B
-                VECTOR2I dir = ( aPtB - aPtA ).Resize( GetWidth() / 2 );
-                aPtA += dir;
-
-                // Adjust point B by half the other arc-width towards point A
-                dir = ( aPtA - aPtB ).Resize( aArc.GetWidth() / 2 );
-                aPtB += dir;
-
-                if( aDistSq < SEG::Square( GetWidth() / 2 + aArc.GetWidth() / 2 ) )
-                    aDistSq = 0;
-                else
-                    aDistSq = aPtA.SquaredDistance( aPtB );
+                nudgeTowards( aPtA, aPtB, GetWidth() / 2 );
+                nudgeTowards( aPtB, aPtA, aArc.GetWidth() / 2 );
+                aDistSq = aPtA.SquaredDistance( aPtB );
             };
 
     aDistSq = std::numeric_limits<int64_t>::max();

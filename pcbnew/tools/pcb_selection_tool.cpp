@@ -25,6 +25,7 @@
 #include <functional>
 #include <stack>
 #include <unordered_map>
+#include <utility>
 using namespace std::placeholders;
 
 #include <advanced_config.h>
@@ -635,18 +636,17 @@ int PCB_SELECTION_TOOL::Main( const TOOL_EVENT& aEvent )
             m_toolMgr->ProcessEvent( EVENTS::InhibitSelectionEditing );
 
             GENERAL_COLLECTOR hoverCells;
-            collectTableCellsAt( evt->DragOrigin(), hoverCells );
+
+            // Keep this guard. The collector tolerates any visible layer, so without it a table
+            // under the drag origin hijacks the drag of whatever else is selected.
+            if( m_selection.Empty() || SELECTION_CONDITIONS::OnlyTypes( { PCB_TABLECELL_T } )( m_selection ) )
+            {
+                collectTableCellsAt( evt->DragOrigin(), hoverCells );
+            }
 
             if( hoverCells.GetCount() )
             {
-                if( m_selection.Empty() || SELECTION_CONDITIONS::OnlyTypes( { PCB_TABLECELL_T } )( m_selection ) )
-                {
-                    selectTableCells( static_cast<PCB_TABLE*>( hoverCells[0]->GetParent() ) );
-                }
-                else
-                {
-                    m_toolMgr->RunAction( PCB_ACTIONS::move );
-                }
+                selectTableCells( static_cast<PCB_TABLE*>( hoverCells[0]->GetParent() ) );
             }
             else if( ( hasModifier() || dragAction == MOUSE_DRAG_ACTION::SELECT )
                      || ( m_selection.Empty() && dragAction != MOUSE_DRAG_ACTION::DRAG_ANY ) )
@@ -1557,7 +1557,7 @@ bool PCB_SELECTION_TOOL::DragSelectionArea( TOOL_INTERACTIVE& aTool, AREA_PREVIE
 
 int PCB_SELECTION_TOOL::SetSelectPoly( const TOOL_EVENT& aEvent )
 {
-    m_selectionMode = SELECTION_MODE::INSIDE_LASSO;
+    SetSelectionMode( SELECTION_MODE::INSIDE_LASSO );
     m_frame->GetCanvas()->SetCurrentCursor( KICURSOR::SELECT_LASSO );
 
     // This activation just cancels the tool on the stack. With an empty stack it would
@@ -1572,7 +1572,7 @@ int PCB_SELECTION_TOOL::SetSelectPoly( const TOOL_EVENT& aEvent )
 
 int PCB_SELECTION_TOOL::SetSelectRect( const TOOL_EVENT& aEvent )
 {
-    m_selectionMode = SELECTION_MODE::INSIDE_RECTANGLE;
+    SetSelectionMode( SELECTION_MODE::INSIDE_RECTANGLE );
     m_frame->GetCanvas()->SetCurrentCursor( KICURSOR::ARROW );
 
     if( !keepsBlockHandles() )
@@ -1873,6 +1873,24 @@ std::vector<BOARD_ITEM*> PCB_SELECTION_TOOL::CollectMultiple( KIGFX::PREVIEW::SE
 }
 
 
+std::optional<SHAPE_LINE_CHAIN> PCB_SELECTION_TOOL::TakeLastAreaOutline()
+{
+    return std::exchange( m_lastAreaOutline, std::nullopt );
+}
+
+
+static SHAPE_LINE_CHAIN areaOutline( KIGFX::PREVIEW::SELECTION_AREA& aArea )
+{
+    if( aArea.GetMode() == SELECTION_MODE::INSIDE_LASSO || aArea.GetMode() == SELECTION_MODE::TOUCHING_LASSO )
+        return aArea.GetPoly();
+
+    VECTOR2I origin = aArea.GetOrigin();
+    VECTOR2I end = aArea.GetEnd();
+
+    return SHAPE_LINE_CHAIN( { origin, VECTOR2I( end.x, origin.y ), end, VECTOR2I( origin.x, end.y ) }, true );
+}
+
+
 void PCB_SELECTION_TOOL::SelectMultiple( KIGFX::PREVIEW::SELECTION_AREA& aArea, bool aSubtractive,
                                          bool aExclusiveOr )
 {
@@ -1894,6 +1912,11 @@ void PCB_SELECTION_TOOL::SelectMultiple( KIGFX::PREVIEW::SELECTION_AREA& aArea, 
     }
 
     m_selection.SetIsHover( false );
+
+    if( anyAdded && !aSubtractive && !aExclusiveOr )
+        m_lastAreaOutline = areaOutline( aArea );
+    else
+        m_lastAreaOutline.reset();
 
     // Inform other potentially interested tools
     if( anyAdded )
@@ -2367,7 +2390,7 @@ int PCB_SELECTION_TOOL::expandConnection( const TOOL_EVENT& aEvent )
             selectCursor( true, connectedItemFilter );
     }
 
-    m_frame->SetStatusText( _( "Select/Expand Connection..." ) );
+    m_frame->PushStatusText( _( "Select/Expand Connection..." ) );
 
     for( STOP_CONDITION stopCondition : { STOP_AT_JUNCTION, STOP_AT_PAD, STOP_NEVER } )
     {
@@ -2407,7 +2430,7 @@ int PCB_SELECTION_TOOL::expandConnection( const TOOL_EVENT& aEvent )
             break;
     }
 
-    m_frame->SetStatusText( wxEmptyString );
+    m_frame->PopStatusText();
 
     // Inform other potentially interested tools
     m_toolMgr->ProcessEvent( EVENTS::SelectedEvent );
@@ -5317,8 +5340,7 @@ void PCB_SELECTION_TOOL::FilterCollectorForHierarchy( GENERAL_COLLECTOR& aCollec
 
         // If any element is a member of a group, replace those elements with the top containing
         // group.  Exception: generators that mark their children as individually selectable
-        // (e.g. via stitching) — keep the child and drop the parent generator from the
-        // collector so the child wins over the surrounding generator shape.
+        // (e.g. via stitching) — a point selection keeps the child instead.
         PCB_GENERATOR* selectableParent = nullptr;
 
         if( EDA_GROUP* parent = item->GetParentGroup() )
@@ -5348,17 +5370,31 @@ void PCB_SELECTION_TOOL::FilterCollectorForHierarchy( GENERAL_COLLECTOR& aCollec
         }
         else
         {
+            int parentIdx = -1;
+
             for( int k = aCollector.GetCount() - 1; k >= 0; --k )
             {
                 if( aCollector[k] == selectableParent )
                 {
-                    aCollector.Remove( k );
-
-                    if( k < j )
-                        --j;
-
+                    parentIdx = k;
                     break;
                 }
+            }
+
+            // An area selection takes the generator, so its shape is not left behind while
+            // its children move.
+            if( aMultiselect && parentIdx >= 0 )
+            {
+                aCollector.Remove( item );
+                continue;
+            }
+
+            if( parentIdx >= 0 )
+            {
+                aCollector.Remove( parentIdx );
+
+                if( parentIdx < j )
+                    --j;
             }
         }
 

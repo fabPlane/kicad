@@ -635,6 +635,11 @@ SCH_SHEET* SCH_IO_ALTIUM::LoadSchematicFile( const wxString& aFileName, SCHEMATI
         }
         else
         {
+            SCH_SCREEN* screen = new SCH_SCREEN( m_schematic );
+            screen->SetFileName( aFileName );
+            m_rootSheet->SetScreen( screen );
+            m_rootSheet->SyncUuidToScreen();
+
             // For single-file imports, set as top-level sheet immediately and assign
             // a placeholder page number that will be updated if we find a pageNumber record.
             aSchematic->SetTopLevelSheets( { m_rootSheet } );
@@ -650,10 +655,6 @@ SCH_SHEET* SCH_IO_ALTIUM::LoadSchematicFile( const wxString& aFileName, SCHEMATI
         SCH_SCREEN* screen = new SCH_SCREEN( m_schematic );
         screen->SetFileName( aFileName );
         m_rootSheet->SetScreen( screen );
-
-        // For single-file import, use the screen's UUID for the root sheet
-        if( !aFileName.empty() )
-            m_rootSheet->SyncUuidToScreen();
     }
 
     m_sheetPath.push_back( m_rootSheet );
@@ -2159,7 +2160,7 @@ void SCH_IO_ALTIUM::ParseStorage( const ALTIUM_COMPOUND_FILE& aAltiumSchFile )
     if( reader.GetRemainingBytes() != 0 )
     {
         m_errorMessages.emplace( wxString::Format( _( "Storage file not fully parsed (%d bytes remaining)." ),
-                                                   reader.GetRemainingBytes() ),
+                                                   static_cast<int>( reader.GetRemainingBytes() ) ),
                                  RPT_SEVERITY_ERROR );
     }
 }
@@ -2298,6 +2299,7 @@ void SCH_IO_ALTIUM::ParseFileHeader( const ALTIUM_COMPOUND_FILE& aAltiumSchFile 
 
     m_altiumPortsCurrentSheet.clear();
     m_altiumComponents.clear();
+    m_altiumParameterSets.clear();
     m_altiumTemplates.clear();
     m_altiumImplementationList.clear();
 
@@ -2420,6 +2422,7 @@ void SCH_IO_ALTIUM::ParseASCIISchematic( const wxString& aFileName )
     m_altiumHarnesses.clear();
     m_altiumPortsCurrentSheet.clear();
     m_altiumComponents.clear();
+    m_altiumParameterSets.clear();
     m_altiumTemplates.clear();
     m_altiumImplementationList.clear();
 
@@ -2577,7 +2580,7 @@ void SCH_IO_ALTIUM::ParseRecord( int index, std::map<wxString, wxString>& proper
         break;
 
     case ALTIUM_SCH_RECORD::PARAMETER_SET:
-        m_errorMessages.emplace( _( "Parameter Set not currently supported." ), RPT_SEVERITY_ERROR );
+        ParseParameterSet( index, properties );
         break;
 
     case ALTIUM_SCH_RECORD::IMPLEMENTATION_LIST:
@@ -3760,6 +3763,12 @@ void SCH_IO_ALTIUM::ParsePolygon( const std::map<wxString, wxString>& aPropertie
 {
     ASCH_POLYGON elem( aProperties );
 
+    if( elem.points.empty() )
+    {
+        m_errorMessages.emplace( _( "Polygon has no vertices." ), RPT_SEVERITY_WARNING );
+        return;
+    }
+
     if( aSymbol.empty() && ShouldPutItemOnSheet( elem.ownerindex ) )
     {
         SCH_SCREEN* screen = getCurrentScreen();
@@ -4621,7 +4630,7 @@ void SCH_IO_ALTIUM::ParseSignalHarness( const std::map<wxString, wxString>& aPro
         SCH_SCREEN* screen = getCurrentScreen();
         wxCHECK( screen, /* void */ );
 
-        for( size_t ii = 0; ii < elem.points.size() - 1; ii++ )
+        for( size_t ii = 0; ii + 1 < elem.points.size(); ii++ )
         {
             SCH_LINE* line = new SCH_LINE( elem.points[ii] + m_sheetOffset, SCH_LAYER_ID::LAYER_BUS );
             line->SetEndPoint( elem.points[ii + 1] + m_sheetOffset );
@@ -5935,6 +5944,48 @@ void SCH_IO_ALTIUM::ParseParameter( const std::map<wxString, wxString>& aPropert
             m_schematic->Project().GetTextVars()[ paramName ] = kicadText;
         }
     }
+    else if( auto setIt = m_altiumParameterSets.find( elem.ownerindex ); setIt != m_altiumParameterSets.end() )
+    {
+        SCH_DIRECTIVE_LABEL* label = setIt->second;
+
+        // Components carry ClassName too, but only a directive's names a netclass
+        bool     isNetclass = elem.name.IsSameAs( wxS( "ClassName" ), false );
+        wxString fieldName = isNetclass ? wxString( wxS( "Netclass" ) ) : elem.name;
+
+        // Any spelling of Netclass assigns a class, which Altium never meant
+        if( !isNetclass && SCH_FIELD::IsNetclassLabelFieldName( fieldName ) )
+            fieldName.Prepend( wxS( "ALTIUM_" ) );
+
+        if( elem.name.IsSameAs( wxS( "Rule" ), false ) )
+        {
+            m_errorMessages.emplace( _( "Parameter set rules are imported as text and not enforced." ),
+                                     RPT_SEVERITY_WARNING );
+        }
+
+        SCH_FIELD field( label, FIELD_T::USER, fieldName );
+        field.SetText( kicadText );
+        field.SetPosition( elem.location + m_sheetOffset );
+        field.SetVisible( !elem.isHidden );
+        field.SetNameShown( elem.isShowName );
+        PlaceFieldText( &field, elem.justification, elem.orientation, TRANSFORM() );
+        label->AddField( field );
+
+        if( field.IsVisible() )
+            getCurrentScreen()->Update( label );
+
+        // A special string names no fixed class, and Default already exists
+        if( isNetclass && !kicadText.IsEmpty() && !elem.text.StartsWith( wxS( "=" ) )
+            && kicadText != NETCLASS::Default )
+        {
+            std::shared_ptr<NET_SETTINGS>& netSettings = m_schematic->Project().GetProjectFile().NetSettings();
+
+            if( !netSettings->HasNetclass( kicadText ) )
+            {
+                std::shared_ptr<NETCLASS> netclass = std::make_shared<NETCLASS>( kicadText, false );
+                netSettings->SetNetclass( kicadText, netclass );
+            }
+        }
+    }
     else
     {
         const auto& libSymbolIt = m_libSymbols.find( elem.ownerindex );
@@ -5983,6 +6034,39 @@ void SCH_IO_ALTIUM::ParseParameter( const std::map<wxString, wxString>& aPropert
         field->SetNameShown( elem.isShowName );
         PlaceFieldText( field, elem.justification, elem.orientation, symbol->GetTransform() );
     }
+}
+
+
+void SCH_IO_ALTIUM::ParseParameterSet( int aIndex, const std::map<wxString, wxString>& aProperties )
+{
+    ASCH_PARAMETER_SET elem( aProperties );
+
+    SCH_SCREEN* screen = getCurrentScreen();
+    wxCHECK( screen, /* void */ );
+
+    SCH_DIRECTIVE_LABEL* label = new SCH_DIRECTIVE_LABEL( elem.location + m_sheetOffset );
+
+    // The unrotated directive flag points down, so this differs from the net label mapping
+    switch( elem.orientation )
+    {
+    case ASCH_RECORD_ORIENTATION::RIGHTWARDS: label->SetSpinStyle( SPIN_STYLE::BOTTOM ); break;
+    case ASCH_RECORD_ORIENTATION::UPWARDS: label->SetSpinStyle( SPIN_STYLE::RIGHT ); break;
+    case ASCH_RECORD_ORIENTATION::LEFTWARDS: label->SetSpinStyle( SPIN_STYLE::UP ); break;
+    case ASCH_RECORD_ORIENTATION::DOWNWARDS: label->SetSpinStyle( SPIN_STYLE::LEFT ); break;
+    }
+
+    if( !elem.name.IsEmpty() )
+    {
+        SCH_FIELD field( label, FIELD_T::USER, wxS( "Label" ) );
+        field.SetText( AltiumEscapeTextVars( elem.name ) );
+        label->AddField( field );
+        label->AutoplaceFields( screen, AUTOPLACE_AUTO );
+    }
+
+    label->SetFlags( IS_NEW );
+    screen->Append( label );
+
+    m_altiumParameterSets[aIndex] = label;
 }
 
 

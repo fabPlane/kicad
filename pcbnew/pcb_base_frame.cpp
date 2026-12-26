@@ -142,6 +142,16 @@ EDA_3D_VIEWER_FRAME* PCB_BASE_FRAME::GetOur3DViewerFrame()
 }
 
 
+void PCB_BASE_FRAME::Stop3DViewLoad()
+{
+    if( EDA_3D_VIEWER_FRAME* viewer = GetOur3DViewerFrame() )
+    {
+        if( EDA_3D_CANVAS* canvas = viewer->GetCanvas() )
+            canvas->StopBgWorker();
+    }
+}
+
+
 void PCB_BASE_FRAME::Update3DView( bool aMarkDirty, bool aRefresh, const wxString* aTitle )
 {
     if( EDA_3D_VIEWER_FRAME* draw3DFrame = GetOur3DViewerFrame() )
@@ -994,8 +1004,16 @@ void PCB_BASE_FRAME::OnModify()
 void PCB_BASE_FRAME::rebuildConnectivity()
 {
     GetBoard()->BuildConnectivity();
+    GetBoard()->OnRatsnestChanged();
     GetToolManager()->PostEvent( EVENTS::ConnectivityChangedEvent );
     GetCanvas()->RedrawRatsnest();
+}
+
+
+void PCB_BASE_FRAME::deleteAllFootprints()
+{
+    Stop3DViewLoad();
+    GetBoard()->DeleteAllFootprints();
 }
 
 

@@ -84,8 +84,8 @@ protected:
             const std::string& aClientName,
             const types::ItemHeader &aHeader,
             const google::protobuf::RepeatedPtrField<google::protobuf::Any>& aItems,
-            std::function<void(commands::ItemStatus, google::protobuf::Any)> aItemHandler )
-            override;
+            std::function<void(commands::ItemStatus, google::protobuf::Any)> aItemHandler,
+            const kiapi::common::API_CAPABILITY_SET& aActiveCapabilities ) override;
 
     void deleteItemsInternal( std::map<KIID, ItemDeletionStatus>& aItemsToDelete,
                               const std::string& aClientName ) override;
@@ -294,10 +294,10 @@ private:
     void packSchematicSettings( kiapi::schematic::commands::SchematicSettings& aOut ) const;
 
     /**
-     * Give a newly created sheet a screen: load the file it names if that exists, otherwise
-     * create the file on disk.  @return an error message, or empty on success
+     * Write the file of a newly created sheet if it does not exist on disk yet, with the parent's
+     * page settings.  @return an error message, or empty on success
      */
-    wxString attachSheetFile( SCH_SHEET* aSheet, const SCH_SHEET_PATH& aParentPath );
+    wxString createMissingSheetFile( SCH_SHEET* aSheet, const SCH_SHEET_PATH& aParentPath );
     HANDLER_RESULT<kiapi::common::commands::PlaceFromLibraryResponse> handlePlaceSymbolFromLibrary(
             const HANDLER_CONTEXT<kiapi::schematic::commands::PlaceSymbolFromLibrary>& aCtx );
     HANDLER_RESULT<kiapi::common::tasks::StartTaskResponse> handleStartErcTask(

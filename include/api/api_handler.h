@@ -36,6 +36,7 @@
 #include <google/protobuf/message.h>
 
 #include <kicommon.h>
+#include <api/api_capabilities.h>
 #include <api/common/envelope.pb.h>
 #include <api/common/events.pb.h>
 #include <api/common/types/base_types.pb.h>
@@ -57,6 +58,12 @@ struct HANDLER_CONTEXT
 {
     std::string ClientName;
     RequestMessageType Request;
+    kiapi::common::API_CAPABILITY_SET ActiveCapabilities;
+
+    bool IsCapabilityActive( kiapi::common::capabilities::ApiCapability aCapability ) const
+    {
+        return ActiveCapabilities.contains( aCapability );
+    }
 };
 
 
@@ -228,6 +235,7 @@ protected:
                         return envelope;
 
                     ctx.ClientName = aRequest.header().client_name();
+                    ctx.ActiveCapabilities = kiapi::common::ResolveApiCapabilities( aRequest.header() );
 
                     HANDLER_RESULT<ResponseType> response =
                             std::invoke( aHandler, static_cast<HandlerType*>( this ), ctx );

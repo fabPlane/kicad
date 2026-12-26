@@ -18,8 +18,12 @@
  */
 
 #include <qa_utils/wx_utils/unit_test_utils.h>
+#include <eeschema_test_utils.h>
+#include <sch_group.h>
+#include <sch_screen.h>
 #include <sch_table.h>
 #include <sch_tablecell.h>
+#include <trigo.h>
 
 
 BOOST_AUTO_TEST_SUITE( SchTable )
@@ -154,6 +158,43 @@ BOOST_AUTO_TEST_CASE( CellAddrResolvesThroughCellFunction )
     source->SetText( wxString::Format( wxT( "${CELL(\"%s\")}" ), target->GetAddr() ) );
 
     BOOST_CHECK_EQUAL( source->GetShownText( nullptr, nullptr, INTERNAL ), "target" );
+}
+
+
+BOOST_AUTO_TEST_CASE( LockedTableLocksItsCells )
+{
+    // Locking a table has to reach the cells, or Delete still clears them.
+
+    std::unique_ptr<SCH_TABLE> table( createTable( 2, 4, 0, 0 ) );
+
+    table->SetLocked( true );
+
+    BOOST_CHECK( table->GetCell( 0, 0 )->IsLocked() );
+}
+
+
+// Issue 26357, a group rotates its members directly, so a table must keep its own place
+BOOST_FIXTURE_TEST_CASE( GroupedTableRotatesInPlace, KI_TEST::SCHEMATIC_TEST_FIXTURE )
+{
+    LoadSchematic( wxFileName( KI_TEST::GetEeschemaTestDataDir(), wxS( "api_kitchen_sink.kicad_sch" ) ) );
+
+    SCH_TABLE* table = nullptr;
+
+    for( SCH_ITEM* item : m_schematic->RootScreen()->Items().OfType( SCH_TABLE_T ) )
+        table = static_cast<SCH_TABLE*>( item );
+
+    BOOST_REQUIRE( table );
+
+    VECTOR2I pivot = table->GetPosition();
+    VECTOR2I expected = table->GetCenter();
+    RotatePoint( expected, pivot, ANGLE_270 );
+
+    SCH_GROUP group;
+    group.AddItem( table );
+    group.Rotate( pivot, false );
+    group.RemoveAll();
+
+    BOOST_CHECK_EQUAL( table->GetCenter(), expected );
 }
 
 

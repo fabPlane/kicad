@@ -256,6 +256,20 @@ ALTIUM_PCB::HelperEmbedModel( FOOTPRINT* aFootprint, const wxString& aModelName,
             file->decompressedData.resize( 2 * file->decompressedData.size() );
     }
 
+    // A corrupt or truncated stream stops short of EOF and would embed a partial model
+    if( zlibStream.GetLastError() != wxSTREAM_EOF )
+    {
+        if( m_reporter )
+        {
+            m_reporter->Report( wxString::Format( _( "Could not decompress 3D model '%s' of footprint %s. "
+                                                     "3D-model not imported." ),
+                                                  aModelName, aFootprint->GetReference() ),
+                                RPT_SEVERITY_ERROR );
+        }
+
+        return nullptr;
+    }
+
     file->decompressedData.resize( offset );
 
     // The guess above overshoots by up to 6x and resize() keeps the capacity, which the board
@@ -1338,8 +1352,8 @@ std::unique_ptr<FOOTPRINT> ALTIUM_PCB::ParseFootprint( ALTIUM_PCB_COMPOUND_FILE&
     HelperConvertShapedBodies( footprint.get(), shapedBodies, VECTOR2I( 0, 0 ), DEFAULT_BOARD_THICKNESS_MM,
                                newBodyModel );
 
-    if( newBodyModel )
-        EMBEDDED_FILES::CompressAndEncode( *newBodyModel );
+    if( newBodyModel && EMBEDDED_FILES::CompressAndEncode( *newBodyModel ) != EMBEDDED_FILES::RETURN_CODE::OK )
+        THROW_IO_ERROR( wxString::Format( _( "Could not embed 3D model '%s'." ), newBodyModel->name ) );
 
 
     // Altium splits a custom-shape pad into a numbered placeholder and an unnumbered region outline
@@ -1664,10 +1678,15 @@ void ALTIUM_PCB::ParseBoard6Data( const ALTIUM_PCB_COMPOUND_FILE&     aAltiumPcb
     size_t layercount = 0;
     size_t layerid = static_cast<size_t>( ALTIUM_LAYER::TOP_LAYER );
 
-    while( layerid < elem.stackup.size() && layerid != 0 )
+    while( layerid <= elem.stackup.size() && layerid != 0 )
     {
         layerid = elem.stackup[ layerid - 1 ].nextId;
-        layercount++;
+
+        if( layerid > elem.stackup.size() )
+            THROW_IO_ERROR( wxT( "Board6 stream, stackup layer chain points past the last layer" ) );
+
+        if( ++layercount > elem.stackup.size() )
+            THROW_IO_ERROR( wxT( "Board6 stream, stackup layer chain does not terminate" ) );
     }
 
     size_t kicadLayercount = ( layercount % 2 == 0 ) ? layercount : layercount + 1;
@@ -1689,7 +1708,7 @@ void ALTIUM_PCB::ParseBoard6Data( const ALTIUM_PCB_COMPOUND_FILE&     aAltiumPcb
     auto cuLayer = LAYER_RANGE( F_Cu, B_Cu, 32 ).begin();
 
     for( size_t altiumLayerId = static_cast<size_t>( ALTIUM_LAYER::TOP_LAYER );
-            altiumLayerId < elem.stackup.size() && altiumLayerId != 0;
+            altiumLayerId <= elem.stackup.size() && altiumLayerId != 0;
             altiumLayerId = elem.stackup[altiumLayerId - 1].nextId )
     {
         // array starts with 0, but stackup with 1
@@ -2913,6 +2932,15 @@ ALTIUM_PCB::HelperEmbedBody6Model( FOOTPRINT* aFootprint, const std::vector<STEP
         hash.add( solid.topZ );
         hash.add( std::string( solid.color.ToCSSString().ToUTF8() ) );
 
+        // Only a tilted solid is built any differently, so an upright one keeps the name it had.
+        // A tilt arrives with three decimals, which a thousandth of a degree keeps whole.
+        if( solid.IsTilted() )
+        {
+            hash.add( KiROUND( solid.tiltX * 1000.0 ) );
+            hash.add( KiROUND( solid.tiltY * 1000.0 ) );
+            hash.add( solid.tiltAnchorZ );
+        }
+
         for( int ii = 0; ii < solid.outline.OutlineCount(); ii++ )
         {
             for( const VECTOR2I& point : solid.outline.COutline( ii ).CPoints() )
@@ -3006,8 +3034,14 @@ static FP_3DMODEL makeBody6ModelSettings( const ACOMPONENTBODY6& aElem, const FO
         orientation = -orientation;
     }
 
-    VECTOR3D     modelRotation = aModelInBoardCoordinates ? VECTOR3D() : aElem.modelRotation;
-    const double bodyRotation = aModelInBoardCoordinates ? 0.0 : aElem.rotation;
+    VECTOR3D modelRotation = aModelInBoardCoordinates ? VECTOR3D() : aElem.modelRotation;
+
+    // The 3D view turns a model by minus its z rotation and a flip mirrors that back, so a turn in the
+    // board plane takes the sign of the side
+    double bodyRotation = 0.0;
+
+    if( !aModelInBoardCoordinates )
+        bodyRotation = aFootprint.IsFlipped() ? aElem.rotation : -aElem.rotation;
 
     if( ( aElem.body_projection == 1 ) != aFootprint.IsFlipped() )
     {
@@ -3040,6 +3074,17 @@ static FP_3DMODEL makeBody6ModelSettings( const ACOMPONENTBODY6& aElem, const FO
  */
 static int solidCoveringTheRest( const std::vector<STEP_SOLID>& aSolids )
 {
+    // A tilted solid stands where its outline does not say, so the tests here cannot tell whether
+    // it is hidden in another one
+    if( std::any_of( aSolids.begin(), aSolids.end(),
+                     []( const STEP_SOLID& solid )
+                     {
+                         return solid.IsTilted();
+                     } ) )
+    {
+        return -1;
+    }
+
     if( aSolids.size() == 1 )
         return 0;
 
@@ -3145,7 +3190,6 @@ void ALTIUM_PCB::HelperConvertShapedBodies( FOOTPRINT* aFootprint, const std::ve
                 continue;
 
             solid.kind = STEP_SOLID::KIND::CYLINDER;
-            solid.centre = centre - origin;
             solid.radius = elem.modelCylinderRadius;
             solid.bottomZ = elem.standoff_height;
             solid.topZ = elem.standoff_height + elem.modelCylinderHeight;
@@ -3156,7 +3200,6 @@ void ALTIUM_PCB::HelperConvertShapedBodies( FOOTPRINT* aFootprint, const std::ve
                 continue;
 
             solid.kind = STEP_SOLID::KIND::SPHERE;
-            solid.centre = centre - origin;
             solid.radius = elem.modelSphereRadius;
             solid.bottomZ = elem.standoff_height;
             solid.topZ = elem.standoff_height + 2 * elem.modelSphereRadius;
@@ -3164,6 +3207,17 @@ void ALTIUM_PCB::HelperConvertShapedBodies( FOOTPRINT* aFootprint, const std::ve
 
         default: continue;
         }
+
+        solid.centre = centre - origin;
+
+        // A body is turned about its own position, so each solid carries the tilt the record gives
+        // it and the placement of the whole adds none of its own.
+        // TODO: that the turn is about the height MODEL.3D.DZ names is an assumption, as is the
+        // one bodyFitsExtrusion() records about the angle around z. No file we have holds a tilted
+        // shape, so a board with one is what it would take to settle either.
+        solid.tiltX = elem.modelRotation.x;
+        solid.tiltY = elem.modelRotation.y;
+        solid.tiltAnchorZ = KiROUND( elem.modelPosition.z );
 
         // A generated model carries its colour inside the file, so one has to be chosen even
         // where the record leaves it open
@@ -3235,8 +3289,11 @@ void ALTIUM_PCB::ConvertComponentBody6ToFootprintItem( const ALTIUM_PCB_COMPOUND
     std::shared_ptr<EMBEDDED_FILES::EMBEDDED_FILE> file =
             HelperEmbedModel( aFootprint, modelName, model->second, isNew );
 
-    if( isNew )
-        EMBEDDED_FILES::CompressAndEncode( *file );
+    if( !file )
+        return;
+
+    if( isNew && EMBEDDED_FILES::CompressAndEncode( *file ) != EMBEDDED_FILES::RETURN_CODE::OK )
+        THROW_IO_ERROR( wxString::Format( _( "Could not embed 3D model '%s'." ), file->name ) );
 
     // A library footprint is built around the origin, and has no board to take a thickness from
     aFootprint->Models().push_back( makeBody6ModelSettings( aElem, *aFootprint, VECTOR2I( 0, 0 ),
@@ -3312,6 +3369,9 @@ void ALTIUM_PCB::ParseComponentsBodies6Data( const ALTIUM_PCB_COMPOUND_FILE&    
 
         file = HelperEmbedModel( footprint, modelData.m_modelname, modelData.m_data, isNew );
 
+        if( !file )
+            continue;
+
         if( isNew )
         {
             // The task has to own the payload too; a throw further down the stream skips the
@@ -3319,7 +3379,8 @@ void ALTIUM_PCB::ParseComponentsBodies6Data( const ALTIUM_PCB_COMPOUND_FILE&    
             embeddedFutures.push_back( tp.submit_task(
                     [file]()
                     {
-                        EMBEDDED_FILES::CompressAndEncode( *file );
+                        if( EMBEDDED_FILES::CompressAndEncode( *file ) != EMBEDDED_FILES::RETURN_CODE::OK )
+                            THROW_IO_ERROR( wxString::Format( _( "Could not embed 3D model '%s'." ), file->name ) );
                     } ) );
         }
 
@@ -3342,12 +3403,15 @@ void ALTIUM_PCB::ParseComponentsBodies6Data( const ALTIUM_PCB_COMPOUND_FILE&    
             embeddedFutures.push_back( tp.submit_task(
                     [file]()
                     {
-                        EMBEDDED_FILES::CompressAndEncode( *file );
+                        if( EMBEDDED_FILES::CompressAndEncode( *file ) != EMBEDDED_FILES::RETURN_CODE::OK )
+                            THROW_IO_ERROR( wxString::Format( _( "Could not embed 3D model '%s'." ), file->name ) );
                     } ) );
         }
     }
 
+    // An encode failure would otherwise leave model links whose payload the writer drops
     embeddedFutures.wait();
+    embeddedFutures.get();
 
     if( reader.GetRemainingBytes() != 0 )
         THROW_IO_ERROR( wxT( "ComponentsBodies6 stream is not fully parsed" ) );
@@ -6952,8 +7016,6 @@ void ALTIUM_PCB::ConvertTexts6ToBoardItemOnLayer( const ATEXT6& aElem, PCB_LAYER
 
     text->SetText( kicadText );
 
-    // Set the layer before the alignment helpers run.  HelperSetTextAlignmentAndPos measures the
-    // text via GetTextBox(), which resolves layer-dependent special strings such as ${LAYER}.
     item->SetLayer( aLayer );
 
     ConvertTexts6ToEdaTextSettings( aElem, *text );
@@ -7023,8 +7085,6 @@ void ALTIUM_PCB::ConvertTexts6ToFootprintItemOnLayer( FOOTPRINT* aFootprint, con
 
     text->SetText( kicadText );
 
-    // Set the layer before the alignment helpers run.  HelperSetTextAlignmentAndPos measures the
-    // text via GetTextBox(), which resolves layer-dependent special strings such as ${LAYER}.
     item->SetLayer( aLayer );
 
     ConvertTexts6ToEdaTextSettings( aElem, *text );
@@ -7213,19 +7273,14 @@ void ALTIUM_PCB::HelperSetTextAlignmentAndPos( const ATEXT6& aElem, EDA_TEXT* aT
         rectHeight = static_cast<int>( aElem.textbox_rect_height ) - margin * 2;
     }
 
-    // Altium auto-sizes the bounding box of a free string (non-frame text) from its own glyph
-    // rasterizer, and stores a slightly different width for otherwise identical strings placed on
-    // different layers (e.g. the copper and soldermask copies of the same label, which Altium may
-    // also give different stroke widths).  Anchoring the KiCad text to that per-record width drives
-    // the two copies apart.  Center the text on its bare glyph run instead, measured from the
-    // already-populated EDA_TEXT with the pen inflation removed, so copies that share a glyph run
-    // stay coincident regardless of stroke width.
+    // Altium grows a free string's box by the stroke on every side, but only when it drew the
+    // glyphs with its own stroke font.
     if( !aElem.isFrame )
     {
-        rectWidth = aText->GetTextBox( nullptr ).GetWidth();
+        rectWidth = aElem.textbox_rect_width;
 
-        if( KIFONT::FONT* font = aText->GetFont(); !font || font->IsStroke() )
-            rectWidth -= 3 * aText->GetEffectiveTextPenWidth();
+        if( aElem.fonttype == ALTIUM_TEXT_TYPE::STROKE )
+            rectWidth -= aElem.strokewidth * 2;
     }
 
     if( aElem.isMirrored )

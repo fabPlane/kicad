@@ -281,6 +281,13 @@ public:
     void Serialize( google::protobuf::Any &aContainer ) const override;
     bool Deserialize( const google::protobuf::Any &aContainer ) override;
 
+    /**
+     * Serialize or deserialize this footprint, optionally using footprint-local coordinates for
+     * the definition children and mandatory fields.
+     */
+    void Serialize( google::protobuf::Any &aContainer, bool aLocalCoordinates ) const;
+    bool Deserialize( const google::protobuf::Any &aContainer, bool aLocalCoordinates );
+
     void SerializeDefinition( kiapi::board::types::Footprint* aOutput ) const;
     bool DeserializeDefinition( const kiapi::board::types::Footprint& aInput );
 
@@ -729,14 +736,14 @@ public:
      * @param aIncludeText set to true to transform text shapes.
      * @param aIncludeShapes set to true to transform footprint shapes.
      * @param aIncludePrivateItems set to true to include private items.
-     * @param aTextFilter returns false for texts and fields to leave out; ignored if empty.
+     * @param aItemFilter returns false for texts, fields and graphics to leave out; ignored if empty.
      */
     void TransformFPShapesToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_ID aLayer, int aClearance,
                                      int aError, ERROR_LOC aErrorLoc,
                                      bool aIncludeText = true,
                                      bool aIncludeShapes = true,
                                      bool aIncludePrivateItems = false,
-                                     const std::function<bool( const PCB_TEXT& )>& aTextFilter = {} ) const;
+                                     const std::function<bool( const BOARD_ITEM& )>& aItemFilter = {} ) const;
 
     /**
      * This function is the same as TransformFPShapesToPolySet but only generates text.

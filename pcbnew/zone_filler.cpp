@@ -22,9 +22,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <future>
 #include <limits>
+#include <mutex>
 #include <thread>
 #include <wx/filename.h>
 #include <hash.h>
@@ -122,8 +124,43 @@ public:
         }
 
         if( tail )
+        {
             tail->updateList();
+
+            // updateList() can unlink the first vertex but never the tail it runs on
+            m_first = tail->next;
+
+            // Each outline is one run of the shared ring, so its ends are where the user data changes
+            m_outlineEnds.resize( aPolys.OutlineCount() );
+
+            VERTEX* p = tail;
+
+            do
+            {
+                std::pair<VERTEX*, VERTEX*>& ends = m_outlineEnds[(intptr_t) p->GetUserData()];
+
+                if( p->prev->GetUserData() != p->GetUserData() )
+                    ends.first = p;
+
+                if( p->next->GetUserData() != p->GetUserData() )
+                    ends.second = p;
+
+                p = p->next;
+            } while( p != tail );
+        }
+
         m_dist = aDist;
+    }
+
+    // isEar( true ) without walking the other outlines of the ring to find this one's neighbours
+    bool isOutlineEar( const VERTEX* aPt ) const
+    {
+        void*       outline = aPt->GetUserData();
+        const auto& [first, last] = m_outlineEnds[(intptr_t) outline];
+        const VERTEX* prev = aPt->prev->GetUserData() == outline ? aPt->prev : last;
+        const VERTEX* next = aPt->next->GetUserData() == outline ? aPt->next : first;
+
+        return aPt->isEar( prev, next, true );
     }
 
     VERTEX* getPoint( VERTEX* aPt ) const
@@ -156,7 +193,7 @@ public:
             VECTOR2D diff( p->x - aPt->x, p->y - aPt->y );
             SEG::ecoord dist2 = diff.SquaredEuclideanNorm();
 
-            if( dist2 > 0 && dist2 < limit2 && dist2 < min_dist && p->isEar( true ) )
+            if( dist2 > 0 && dist2 < limit2 && dist2 < min_dist && isOutlineEar( p ) )
             {
                 min_dist = dist2;
                 retval = p;
@@ -184,13 +221,13 @@ public:
 
     void FindResults()
     {
-        if( m_vertices.empty() )
+        if( !m_first )
             return;
 
-        VERTEX* p = m_vertices.front().next;
+        VERTEX* p = m_first->next;
         std::set<VERTEX*> visited;
 
-        while( p != &m_vertices.front() )
+        while( p != m_first )
         {
             // Skip points that are concave
             if( !p->isEar() )
@@ -235,9 +272,11 @@ public:
     }
 
 private:
-    std::set<RESULTS>                m_results;
-    std::vector<std::vector<double>> m_outlineDistances;
-    int                              m_dist;
+    std::set<RESULTS>                        m_results;
+    std::vector<std::vector<double>>         m_outlineDistances;
+    std::vector<std::pair<VERTEX*, VERTEX*>> m_outlineEnds;
+    VERTEX*                                  m_first = nullptr;
+    int                                      m_dist;
 };
 
 
@@ -1364,12 +1403,12 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
     // published fills of its dependencies, so releasing on completion is safe.
     auto run_fill_waves =
             [&]( const std::vector<std::pair<ZONE*, PCB_LAYER_ID>>& aFillItems, auto&& aFillFn,
-                 auto&& aTessFn, auto&& aHasDependency, bool aAnyDependencies )
+                 auto&& aTessFn, auto&& aHasDependency, bool aAnyDependencies ) -> bool
             {
                 const size_t count = aFillItems.size();
 
                 if( count == 0 )
-                    return;
+                    return true;
 
                 std::vector<std::vector<size_t>> successors( count );
                 std::vector<std::atomic<int>>    inDegree( count );
@@ -1466,6 +1505,29 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
 
                 std::function<void( size_t )> process;
 
+                // The pool swallows task exceptions, so capture the first and fail the fill after the drain
+                std::exception_ptr error;
+                std::mutex         errorMutex;
+
+                auto guarded =
+                        [&]( auto&& aFn, size_t idx ) -> int
+                        {
+                            try
+                            {
+                                return aFn( aFillItems[idx] );
+                            }
+                            catch( ... )
+                            {
+                                std::lock_guard<std::mutex> errorLock( errorMutex );
+
+                                if( !error )
+                                    error = std::current_exception();
+
+                                cancelled = true;
+                                return 0;
+                            }
+                        };
+
                 auto dispatch =
                         [&]( size_t idx )
                         {
@@ -1482,7 +1544,7 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
                 process =
                         [&]( size_t idx )
                         {
-                            int filled = aFillFn( aFillItems[idx] );
+                            int filled = cancelled.load() ? 0 : guarded( aFillFn, idx );
 
                             // Release dependents; their fills read this one's now-published result.
                             for( size_t succ : successors[idx] )
@@ -1492,7 +1554,7 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
                             }
 
                             if( filled != 0 && !cancelled.load() )
-                                aTessFn( aFillItems[idx] );
+                                guarded( aTessFn, idx );
 
                             remaining.fetch_sub( 1, std::memory_order_acq_rel );
                         };
@@ -1529,9 +1591,28 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
                 // freed state (issue 24758).  Not tp.wait(), which waits on the whole pool.
                 while( inFlight.load( std::memory_order_acquire ) > 0 )
                     std::this_thread::sleep_for( std::chrono::milliseconds( 1 ) );
+
+                if( !error )
+                    return true;
+
+                try
+                {
+                    std::rethrow_exception( error );
+                }
+                catch( const std::exception& e )
+                {
+                    wxLogError( _( "Zone fill failed: %s" ), e.what() );
+                }
+                catch( ... )
+                {
+                    wxLogError( _( "Zone fill failed." ) );
+                }
+
+                return false;
             };
 
-    run_fill_waves( toFill, fill_lambda, tesselate_lambda, fill_item_dependency, true );
+    if( !run_fill_waves( toFill, fill_lambda, tesselate_lambda, fill_item_dependency, true ) )
+        return false;
 
     // Now update the connectivity to check for isolated copper islands
     // (NB: FindIsolatedCopperIslands() is multi-threaded)
@@ -1823,8 +1904,11 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
                         return 1;
                     };
 
-            run_fill_waves( zonesToRefill, cached_refill_fill_lambda, cached_refill_tessellate_lambda, no_dependency,
-                            /* aAnyDependencies */ false );
+            if( !run_fill_waves( zonesToRefill, cached_refill_fill_lambda, cached_refill_tessellate_lambda,
+                                 no_dependency, /* aAnyDependencies */ false ) )
+            {
+                return false;
+            }
 
             // Island detection on the refilled zones only.  Zones that grew into freed space
             // can still develop islands if they are simultaneously blocked on one side by a
@@ -3088,7 +3172,8 @@ void ZONE_FILLER::subtractHigherPriorityZones( const ZONE* aZone, PCB_LAYER_ID a
 }
 
 
-void ZONE_FILLER::connect_nearby_polys( SHAPE_POLY_SET& aPolys, double aDistance )
+void ZONE_FILLER::connect_nearby_polys( SHAPE_POLY_SET& aPolys, double aDistance, SHAPE_POLY_SET* aHoles,
+                                        int aMinWidth )
 {
     if( aPolys.OutlineCount() < 1 )
         return;
@@ -3097,17 +3182,34 @@ void ZONE_FILLER::connect_nearby_polys( SHAPE_POLY_SET& aPolys, double aDistance
 
     vs.FindResults();
 
+    const std::set<RESULTS> results = vs.GetResults();
+    const int halfNeck = KiROUND( aDistance / 2 ) - m_board->GetDesignSettings().GetDRCEpsilon() - m_maxError
+                         - pcbIUScale.mmToIU( ADVANCED_CFG::GetCfg().m_ExtraClearance );
+    POLY_YSTRIPES_INDEX holeIndex;
+
+    if( aHoles && halfNeck > 0 && !results.empty() )
+        holeIndex.Build( *aHoles );
+
     // This cannot be a reference because we need to do the comparison below while
     // changing the values
     std::map<int, std::vector<std::pair<int, VECTOR2I>>> insertion_points;
 
-    for( const RESULTS& result : vs.GetResults() )
+    for( const RESULTS& result : results )
     {
         SHAPE_LINE_CHAIN& line1 = aPolys.Outline( result.m_outline1 );
         SHAPE_LINE_CHAIN& line2 = aPolys.Outline( result.m_outline2 );
 
         VECTOR2I pt1 = line1.CPoint( result.m_vertex1 );
         VECTOR2I pt2 = line2.CPoint( result.m_vertex2 );
+        VECTOR2I mid = pt1 + ( pt2 - pt1 ) / 2;
+        VECTOR2I across = ( pt2 - pt1 ).Perpendicular().Resize( halfNeck );
+
+        // A band pinched from both sides re-inflates into a neck narrower than DRC allows, so cut it instead
+        if( aHoles && halfNeck > 0 && holeIndex.Contains( mid + across ) && holeIndex.Contains( mid - across ) )
+        {
+            TransformCircleToPolygon( *aHoles, mid, KiROUND( aDistance + aMinWidth ) / 2, m_maxError, ERROR_OUTSIDE );
+            continue;
+        }
 
         // We want to insert the existing point first so that we can place the new point
         // between the two points at the same location.
@@ -3129,8 +3231,46 @@ void ZONE_FILLER::connect_nearby_polys( SHAPE_POLY_SET& aPolys, double aDistance
                       return a.first > b.first;
                   } );
 
-        for( const auto& [vertex, pt] : vertices )
-            line.Insert( vertex + 1, pt );
+        if( line.ArcCount() > 0 )
+        {
+            for( const auto& [vertex, pt] : vertices )
+                line.Insert( vertex + 1, pt );
+
+            continue;
+        }
+
+        // One Insert() per point is quadratic on the single outline of a fractured plane
+        SHAPE_LINE_CHAIN rebuilt;
+        rebuilt.ReservePoints( line.PointCount() + vertices.size() );
+        rebuilt.SetClosed( line.IsClosed() );
+        rebuilt.SetWidth( line.Width() );
+
+        auto next = vertices.rbegin();
+
+        // Inserts at one index end up in reverse order
+        for( int ii = 0; ii < line.PointCount(); ++ii )
+        {
+            rebuilt.Append( line.CPoint( ii ), true );
+
+            if( ii + 1 == line.PointCount() )
+                break;
+
+            while( next != vertices.rend() && next->first == ii )
+            {
+                rebuilt.Append( next->second, true );
+                ++next;
+            }
+        }
+
+        // Inserts past the last point are Append() calls, which skip repeats and grow the cached box
+        *rebuilt.GetCachedBBox() = *line.GetCachedBBox();
+
+        const int endIndex = rebuilt.PointCount();
+
+        for( auto it = vertices.begin(); it != next.base(); ++it )
+            rebuilt.Insert( endIndex, it->second );
+
+        line = std::move( rebuilt );
     }
 }
 
@@ -3538,8 +3678,12 @@ bool ZONE_FILLER::fillCopperZone( const ZONE* aZone, PCB_LAYER_ID aLayer, PCB_LA
          * Connect nearby polygons with zero-width lines in order to ensure correct
          * re-inflation.
          */
+        DRC_CONSTRAINT rule = m_board->GetDesignSettings().m_DRCEngine->EvalRules( CONNECTION_WIDTH_CONSTRAINT, aZone,
+                                                                                   nullptr, aLayer );
+
         aFillPolys.Fracture();
-        connect_nearby_polys( aFillPolys, aZone->GetMinThickness() );
+        connect_nearby_polys( aFillPolys, aZone->GetMinThickness(), &clearanceHoles,
+                              std::max( aZone->GetMinThickness(), rule.Value().Min() ) );
 
         DUMP_POLYS_TO_COPPER_LAYER( aFillPolys, In10_Cu, wxT( "connected-nearby-polys" ) );
     }
@@ -3827,18 +3971,11 @@ void ZONE_FILLER::buildThermalSpokes( const ZONE* aZone, PCB_LAYER_ID aLayer,
         int       spoke_w = 0;
         PAD*      pad = nullptr;
         PCB_VIA*  via = nullptr;
-        bool      circular = false;
 
         if( item->Type() == PCB_PAD_T )
-        {
             pad = static_cast<PAD*>( item );
-            circular = pad->IsRound( aLayer );
-        }
         else if( item->Type() == PCB_VIA_T )
-        {
             via = static_cast<PCB_VIA*>( item );
-            circular = true;
-        }
 
         // For hatch zones, use proper DRC constraints for thermal gap and spoke width,
         // just like solid zones. This ensures consistent thermal relief appearance and
@@ -3934,73 +4071,51 @@ void ZONE_FILLER::buildThermalSpokes( const ZONE* aZone, PCB_LAYER_ID aLayer,
         // at idx 3) which is used for testing whether or not the spoke connects to copper in the
         // parent zone.
 
-        auto buildSpokesFromOrigin =
-                [&]( const BOX2I& box, EDA_ANGLE angle )
-                {
-                    VECTOR2I center = box.GetCenter();
-                    VECTOR2I half_size = KiROUND( box.GetWidth() / 2.0, box.GetHeight() / 2.0 );
+        auto buildSpokesFromOrigin = [&]( const SHAPE_POLY_SET& thermalOutline, EDA_ANGLE angle )
+        {
+            BOX2I    outlineBBox = thermalOutline.BBox();
+            VECTOR2I center = outlineBBox.GetCenter();
+            int      reach = outlineBBox.GetSizeMax();
 
-                    // Function to find intersection of line with box edge
-                    auto intersectBBox =
-                            [&]( const EDA_ANGLE& spokeAngle, VECTOR2I* spoke_side ) -> VECTOR2I
-                            {
-                                double dx = spokeAngle.Cos();
-                                double dy = spokeAngle.Sin();
+            // Precalculate angles for four cardinal directions
+            const EDA_ANGLE angles[4] = {
+                EDA_ANGLE( 0.0, DEGREES_T ) + angle,   // Right
+                EDA_ANGLE( 90.0, DEGREES_T ) + angle,  // Up
+                EDA_ANGLE( 180.0, DEGREES_T ) + angle, // Left
+                EDA_ANGLE( 270.0, DEGREES_T ) + angle  // Down
+            };
 
-                                // Short-circuit the axis cases because they will be degenerate in the
-                                // intersection test
-                                if( dx == 0 )
-                                {
-                                    *spoke_side = VECTOR2I( spoke_half_w, 0 );
-                                    return KiROUND( 0.0, dy * half_size.y );
-                                }
-                                else if( dy == 0 )
-                                {
-                                    *spoke_side = VECTOR2I( 0, spoke_half_w );
-                                    return KiROUND( dx * half_size.x, 0.0 );
-                                }
+            // Generate four spokes in cardinal directions
+            for( const EDA_ANGLE& spokeAngle : angles )
+            {
+                VECTOR2I ray( KiROUND( reach * spokeAngle.Cos() ), KiROUND( reach * spokeAngle.Sin() ) );
 
-                                // We are going to intersect with one side or the other.  Whichever
-                                // we hit first is the fraction of the spoke length we keep
-                                double dist_x = half_size.x / std::abs( dx );
-                                double dist_y = half_size.y / std::abs( dy );
+                std::vector<SHAPE_LINE_CHAIN::INTERSECTION> intersections;
 
-                                if( dist_x < dist_y )
-                                {
-                                    *spoke_side = KiROUND( 0.0, spoke_half_w / ( ANGLE_90 - spokeAngle ).Sin() );
-                                    return KiROUND( dx * dist_x, dy * dist_x );
-                                }
-                                else
-                                {
-                                    *spoke_side = KiROUND( spoke_half_w / spokeAngle.Sin(), 0.0 );
-                                    return KiROUND( dx * dist_y, dy * dist_y );
-                                }
-                            };
+                for( int ii = 0; ii < thermalOutline.OutlineCount(); ++ii )
+                    thermalOutline.COutline( ii ).Intersect( SEG( center, center + ray ), intersections );
 
-                    // Precalculate angles for four cardinal directions
-                    const EDA_ANGLE angles[4] = {
-                        EDA_ANGLE(  0.0, DEGREES_T ) + angle,  // Right
-                        EDA_ANGLE( 90.0, DEGREES_T ) + angle,  // Up
-                        EDA_ANGLE( 180.0, DEGREES_T ) + angle, // Left
-                        EDA_ANGLE( 270.0, DEGREES_T ) + angle  // Down
-                    };
+                int length = 0;
 
-                    // Generate four spokes in cardinal directions
-                    for( const EDA_ANGLE& spokeAngle : angles )
-                    {
-                        VECTOR2I spoke_side;
-                        VECTOR2I intersection = intersectBBox( spokeAngle, &spoke_side );
+                for( const SHAPE_LINE_CHAIN::INTERSECTION& intersection : intersections )
+                    length = std::max( length, ( intersection.p - center ).EuclideanNorm() );
 
-                        SHAPE_LINE_CHAIN spoke;
-                        spoke.Append( center + spoke_side );
-                        spoke.Append( center - spoke_side );
-                        spoke.Append( center + intersection - spoke_side );
-                        spoke.Append( center + intersection ); // test pt
-                        spoke.Append( center + intersection + spoke_side );
-                        spoke.SetClosed( true );
-                        aSpokesList.push_back( std::move( spoke ) );
-                    }
-                };
+                if( length == 0 )
+                    continue;
+
+                VECTOR2I spoke_end = ray.Resize( length + zone_half_width );
+                VECTOR2I spoke_side = spoke_end.Perpendicular().Resize( spoke_half_w );
+
+                SHAPE_LINE_CHAIN spoke;
+                spoke.Append( center + spoke_side );
+                spoke.Append( center - spoke_side );
+                spoke.Append( center + spoke_end - spoke_side );
+                spoke.Append( center + spoke_end ); // test pt
+                spoke.Append( center + spoke_end + spoke_side );
+                spoke.SetClosed( true );
+                aSpokesList.push_back( std::move( spoke ) );
+            }
+        };
 
         if( customSpokes )
         {
@@ -4098,11 +4213,11 @@ void ZONE_FILLER::buildThermalSpokes( const ZONE* aZone, PCB_LAYER_ID aLayer,
             if( pad )
                 thermalSpokeAngle = pad->GetThermalSpokeAngle( aLayer );
 
-            BOX2I     spokesBox;
-            VECTOR2I  position;
-            EDA_ANGLE orientation;
+            SHAPE_POLY_SET thermalPoly;
+            VECTOR2I       position;
+            EDA_ANGLE      orientation;
 
-            // Since the bounding-box needs to be correclty rotated we use a dummy pad to keep
+            // Since the outline needs to be correclty rotated we use a dummy pad to keep
             // from dirtying the real pad's cached shapes.
             if( pad )
             {
@@ -4114,7 +4229,7 @@ void ZONE_FILLER::buildThermalSpokes( const ZONE* aZone, PCB_LAYER_ID aLayer,
                 dummy_pad.SetPosition( VECTOR2I( 0, 0 ) );
                 dummy_pad.SetOffset( aLayer, VECTOR2I( 0, 0 ) );
 
-                spokesBox = dummy_pad.GetBoundingBox( aLayer );
+                addKnockout( &dummy_pad, aLayer, thermalReliefGap + epsilon, thermalPoly );
                 position = pad->ShapePos( aLayer );
                 orientation = pad->GetOrientation();
             }
@@ -4123,39 +4238,18 @@ void ZONE_FILLER::buildThermalSpokes( const ZONE* aZone, PCB_LAYER_ID aLayer,
                 PCB_VIA dummy_via( *via );
                 dummy_via.SetPosition( VECTOR2I( 0, 0 ) );
 
-                spokesBox = dummy_via.GetBoundingBox( aLayer );
+                addKnockout( &dummy_via, aLayer, thermalReliefGap + epsilon, thermalPoly );
                 position = via->GetPosition();
             }
 
-            // Add half the zone mininum width to the inflate amount to account for the fact that
-            // the deflation procedure will shrink the results by half the half the zone min width.
-            spokesBox.Inflate( thermalReliefGap + epsilon + zone_half_width );
+            const size_t firstSpoke = aSpokesList.size();
 
-            // Yet another wrinkle: the bounding box for circles will overshoot the mark considerably
-            // when the spokes are near a 45 degree increment.  So we build the spokes at 0 degrees
-            // and then rotate them to the correct position.
-            if( circular )
+            buildSpokesFromOrigin( thermalPoly, thermalSpokeAngle );
+
+            for( size_t ii = firstSpoke; ii < aSpokesList.size(); ++ii )
             {
-                buildSpokesFromOrigin( spokesBox, ANGLE_0 );
-
-                if( thermalSpokeAngle != ANGLE_0 )
-                {
-                    // Rotate the last four elements of aspokeslist
-                    for( auto it = aSpokesList.rbegin(); it != aSpokesList.rbegin() + 4; ++it )
-                        it->Rotate( thermalSpokeAngle );
-                }
-            }
-            else
-            {
-                buildSpokesFromOrigin( spokesBox, thermalSpokeAngle );
-            }
-
-            auto spokeIter = aSpokesList.rbegin();
-
-            for( int ii = 0; ii < 4; ++ii, ++spokeIter )
-            {
-                spokeIter->Rotate( orientation );
-                spokeIter->Move( position );
+                aSpokesList[ii].Rotate( orientation );
+                aSpokesList[ii].Move( position );
             }
         }
     }

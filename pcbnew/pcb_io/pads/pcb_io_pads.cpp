@@ -883,11 +883,9 @@ void PCB_IO_PADS::loadFootprints()
                                                 pad->Padstack().ThermalGap( layer ) = scaledGap;
                                         }
 
-                                        if( layer_def.thermal_spoke_orientation != 0.0 )
-                                        {
-                                            EDA_ANGLE orientation( layer_def.thermal_spoke_orientation, DEGREES_T );
-                                            pad->Padstack().ThermalSpokeAngle( layer ) = orientation;
-                                        }
+                                        // Zero is axis-aligned, not the 45 degree round pad default
+                                        EDA_ANGLE orientation( layer_def.thermal_spoke_orientation, DEGREES_T );
+                                        pad->SetThermalSpokeAngle( layer, orientation );
                                     } );
 
                             continue;
@@ -1776,6 +1774,8 @@ void PCB_IO_PADS::loadCopperShapes()
 
             if( net )
                 zone->SetNet( net );
+
+            m_converter->InheritZoneClearance( zone );
 
             // PADS copper is solid, spokes cannot reach a pad in a narrow shape
             zone->SetPadConnection( ZONE_CONNECTION::FULL );

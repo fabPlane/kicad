@@ -503,8 +503,9 @@ wxString GetGeneratedFieldDisplayName( const wxString& aSource )
 
 bool IsGeneratedField( const wxString& aFieldName )
 {
+    // A variable can take a pin or pad number, e.g. ${NET_NAME(1)} or ${PIN_NAME(A1)}.
     // Per-thread regex.  Callers include parallel ERC/connection-graph workers.
-    thread_local wxRegEx expr( wxS( "^(\\$\\{[\\w.]*\\}|@\\{.*\\})$" ) );
+    thread_local wxRegEx expr( wxS( R"(^(\$\{[\w.]+(\([^(){}]+\))?\}|@\{.*\})$)" ) );
     return expr.Matches( aFieldName );
 }
 
@@ -571,10 +572,9 @@ wxString KIwxExpandEnvVars( const wxString& str, const PROJECT* aProject, bool a
             };
 
     auto lookupVar =
-            [&]( const wxString& aName, wxString& aValue, bool& aFallback ) -> bool
+            [&]( const wxString& aName, wxString& aValue ) -> bool
             {
                 aValue = aName;
-                aFallback = false;
 
                 if( aProject && aProject->TextVarResolver( &aValue ) )
                     return true;
@@ -583,8 +583,6 @@ wxString KIwxExpandEnvVars( const wxString& str, const PROJECT* aProject, bool a
                 //     set through wxSetEnv may not be read correctly!
                 if( readEnvironment( aName, &aValue ) )
                     return true;
-
-                aFallback = true;
 
                 // Replace unmatched older variables with current locations
                 // If the user has the older location defined, that will be matched
@@ -602,7 +600,6 @@ wxString KIwxExpandEnvVars( const wxString& str, const PROJECT* aProject, bool a
                 if( ENV_VAR::IsVersionedEnvVar( aName, "3RD_PARTY" ) )
                     return getVersionedEnvVar( "KICAD*_3RD_PARTY", aValue );
 
-                aFallback = false;
                 return false;
             };
 
@@ -675,7 +672,10 @@ wxString KIwxExpandEnvVars( const wxString& str, const PROJECT* aProject, bool a
             size_t m = n + 1;
 
             if( m >= strlen )
+            {
+                strResult << str.Mid( tokenStart );
                 break;
+            }
 
             wxUniChar str_m = str[m];
 
@@ -703,16 +703,15 @@ wxString KIwxExpandEnvVars( const wxString& str, const PROJECT* aProject, bool a
                                                                    || strVarName == wxT( "ERC_ERROR" ) ) )
             {
                 // These aren't environment variables; pass them through unchanged
-                strResult << controlChar << bracket << strVarName << str_m;
+                strResult << str.Mid( tokenStart, m + 1 - tokenStart );
                 n = m;
                 break;
             }
 
             wxString value;
-            bool     fallback = false;
 
             // A name already in the lineage of its own token refers to itself, so it stays literal
-            bool expanded = !aLineages[lineage].count( strVarName ) && lookupVar( strVarName, value, fallback );
+            bool expanded = !aLineages[lineage].count( strVarName ) && lookupVar( strVarName, value );
 
             if( expanded )
             {
@@ -724,7 +723,7 @@ wxString KIwxExpandEnvVars( const wxString& str, const PROJECT* aProject, bool a
                 strResult += value;
                 aExpanded = true;
             }
-            else if( bracket != Bracket_None || !fallback )
+            else
             {
                 // variable doesn't exist => don't change anything
 #ifdef __WINDOWS__
