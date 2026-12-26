@@ -40,7 +40,7 @@ API_HANDLER_LIBRARY::API_HANDLER_LIBRARY( LIBRARY_TABLE_TYPE aType, LIBRARY_MANA
         m_project( aProject )
 {
     registerHandler<GetLibraryTables, GetLibraryTablesResponse>( &API_HANDLER_LIBRARY::handleGetLibraryTables );
-    registerHandler<CreateLibrary, LibraryTableRow>( &API_HANDLER_LIBRARY::handleCreateLibrary );
+    registerHandler<CreateLibraryInTable, LibraryTableRow>( &API_HANDLER_LIBRARY::handleCreateLibraryInTable );
     registerHandler<AddLibraryTableRow, LibraryTableRow>( &API_HANDLER_LIBRARY::handleAddLibraryTableRow );
     registerHandler<RemoveLibraryTableRow, google::protobuf::Empty>(
             &API_HANDLER_LIBRARY::handleRemoveLibraryTableRow );
@@ -209,8 +209,8 @@ HANDLER_RESULT<GetLibraryTablesResponse> API_HANDLER_LIBRARY::handleGetLibraryTa
 }
 
 
-HANDLER_RESULT<LibraryTableRow> API_HANDLER_LIBRARY::handleCreateLibrary(
-        const HANDLER_CONTEXT<CreateLibrary>& aCtx )
+HANDLER_RESULT<LibraryTableRow> API_HANDLER_LIBRARY::handleCreateLibraryInTable(
+        const HANDLER_CONTEXT<CreateLibraryInTable>& aCtx )
 {
     if( std::optional<ApiResponseStatus> e = checkType( aCtx.Request.type() ) )
         return tl::unexpected( *e );
@@ -221,7 +221,7 @@ HANDLER_RESULT<LibraryTableRow> API_HANDLER_LIBRARY::handleCreateLibrary(
     wxString nickname = wxString::FromUTF8( aCtx.Request.nickname() );
 
     if( nickname.IsEmpty() )
-        return tl::unexpected( badRequest( "CreateLibrary requires a nickname" ) );
+        return tl::unexpected( badRequest( "CreateLibraryInTable requires a nickname" ) );
 
     HANDLER_RESULT<LIBRARY_TABLE*> table = this->table( aCtx.Request.scope() );
 

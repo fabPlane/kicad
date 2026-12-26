@@ -169,7 +169,7 @@ BOOST_FIXTURE_TEST_CASE( FootprintLibraryRoundTrip, API_SERVER_E2E_FIXTURE )
 
     // Create a project-scoped library
     {
-        CreateLibrary request;
+        CreateLibraryInTable request;
         request.set_type( LT_FOOTPRINT );
         request.set_nickname( "qa_fp" );
         request.set_scope( LTS_PROJECT );
@@ -347,7 +347,7 @@ BOOST_FIXTURE_TEST_CASE( SymbolLibraryRoundTrip, API_SERVER_E2E_FIXTURE )
     wxString error;
 
     {
-        CreateLibrary request;
+        CreateLibraryInTable request;
         request.set_type( LT_SYMBOL );
         request.set_nickname( "qa_sym" );
         request.set_scope( LTS_PROJECT );

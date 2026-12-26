@@ -250,13 +250,14 @@ message DeleteLibraryItem
   kiapi.common.types.LibraryIdentifier id = 2;
 }
 
-// Creates an empty library on disk and adds a row for it to the given table.  The uri is used
+// Adds a row for a new library to the given table and creates the empty library on disk (compare
+// CreateLibrary, which creates the library of a row that already exists).  The uri is used
 // as written (it may contain ${KIPRJMOD} and other variables); when empty, a KiCad-format
 // library named after the nickname is created in the project folder (project scope) or the
 // user's documents folder (global scope).
 // Returns LibraryTableRow
 // Since 11.0
-message CreateLibrary
+message CreateLibraryInTable
 {
   LibraryType type = 1;
 
