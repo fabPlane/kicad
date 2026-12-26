@@ -23,7 +23,8 @@
 
 #include <api/api_handler_editor.h>
 #include <api/sch_context.h>
-#include <api/common/commands/cross_probe_commands.pb.h>
+#include <api/common/commands/annotation_commands.pb.h>
+#include <api/internal/cross_probe_commands.pb.h>
 #include <api/common/commands/editor_commands.pb.h>
 #include <api/common/commands/project_commands.pb.h>
 #include <api/common/commands/library_commands.pb.h>
@@ -36,6 +37,7 @@
 #include <kiid.h>
 #include <sch_sheet_path.h>
 #include <unordered_set>
+#include <kiway.h>
 
 using namespace kiapi;
 using namespace kiapi::common;
@@ -55,8 +57,11 @@ public:
     API_HANDLER_SCH( std::shared_ptr<SCH_CONTEXT> aContext, SCH_EDIT_FRAME* aFrame = nullptr );
 
     std::optional<DocumentSpecifier> Document() const override;
+    bool HandleInternalApiRequest( const std::string& aRequest, std::string& aResponse ) override;
 
 protected:
+    virtual bool processApiRequest( KIWAY::FACE_T aFace, const std::string& aRequest, std::string& aResponse );
+
     std::optional<ApiResponseStatus> checkForHeadless( const std::string& aCommandName ) const;
 
     std::unique_ptr<COMMIT> createCommit() override;
@@ -79,8 +84,8 @@ protected:
             const std::string& aClientName,
             const types::ItemHeader &aHeader,
             const google::protobuf::RepeatedPtrField<google::protobuf::Any>& aItems,
-            std::function<void(commands::ItemStatus, google::protobuf::Any)> aItemHandler )
-            override;
+            std::function<void(commands::ItemStatus, google::protobuf::Any)> aItemHandler,
+            const kiapi::common::API_CAPABILITY_SET& aActiveCapabilities ) override;
 
     void deleteItemsInternal( std::map<KIID, ItemDeletionStatus>& aItemsToDelete,
                               const std::string& aClientName ) override;
@@ -226,14 +231,17 @@ private:
 
     kiapi::schematic::commands::ErcSeveritiesResponse ercSeverities() const;
 
-    HANDLER_RESULT<commands::CrossProbeAnnounceResponse>
-    handleCrossProbeAnnounce( const HANDLER_CONTEXT<commands::CrossProbeAnnounce>& aCtx );
+    HANDLER_RESULT<kiapi::common::commands::BackAnnotationResponse>
+    handleUpdateSchematicFromBoard( const HANDLER_CONTEXT<kiapi::common::commands::UpdateSchematicFromBoard>& aCtx );
 
-    HANDLER_RESULT<commands::SyncSelectionResponse>
-    handleSyncSelection( const HANDLER_CONTEXT<commands::SyncSelection>& aCtx );
+    HANDLER_RESULT<kiapi::internal::CrossProbeAnnounceResponse>
+    handleCrossProbeAnnounce( const HANDLER_CONTEXT<kiapi::internal::CrossProbeAnnounce>& aCtx );
 
-    HANDLER_RESULT<commands::HighlightNetsResponse> handleHighlightNets(
-            const HANDLER_CONTEXT<commands::HighlightNets>& aCtx );
+    HANDLER_RESULT<kiapi::internal::SyncSelectionResponse>
+    handleSyncSelection( const HANDLER_CONTEXT<kiapi::internal::SyncSelection>& aCtx );
+
+    HANDLER_RESULT<kiapi::internal::HighlightNetsResponse> handleHighlightNets(
+            const HANDLER_CONTEXT<kiapi::internal::HighlightNets>& aCtx );
 
     HANDLER_RESULT<commands::VariantsResponse> handleGetVariants( const HANDLER_CONTEXT<commands::GetVariants>& aCtx );
     HANDLER_RESULT<Empty> handleAddVariant( const HANDLER_CONTEXT<commands::AddVariant>& aCtx );
@@ -286,10 +294,10 @@ private:
     void packSchematicSettings( kiapi::schematic::commands::SchematicSettings& aOut ) const;
 
     /**
-     * Give a newly created sheet a screen: load the file it names if that exists, otherwise
-     * create the file on disk.  @return an error message, or empty on success
+     * Write the file of a newly created sheet if it does not exist on disk yet, with the parent's
+     * page settings.  @return an error message, or empty on success
      */
-    wxString attachSheetFile( SCH_SHEET* aSheet, const SCH_SHEET_PATH& aParentPath );
+    wxString createMissingSheetFile( SCH_SHEET* aSheet, const SCH_SHEET_PATH& aParentPath );
     HANDLER_RESULT<kiapi::common::commands::PlaceFromLibraryResponse> handlePlaceSymbolFromLibrary(
             const HANDLER_CONTEXT<kiapi::schematic::commands::PlaceSymbolFromLibrary>& aCtx );
     HANDLER_RESULT<kiapi::common::tasks::StartTaskResponse> handleStartErcTask(

@@ -86,7 +86,8 @@ public:
         return false;
     }
 
-    bool SavePcbCopy( const wxString& aFileName, bool aCreateProject, bool aHeadless ) override
+    bool SavePcbCopy( const wxString& aFileName, bool aCreateProject, bool aHeadless,
+                      bool aOverwrite = false ) override
     {
         return m_frame->SavePcbCopy( aFileName, aCreateProject, aHeadless );
     }
@@ -101,10 +102,10 @@ public:
         return std::make_unique<BOARD_NETLIST_UPDATER>( m_frame, GetBoard() );
     }
 
-    void OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater ) override
+    void OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool aInteractive = true ) override
     {
         bool runDragCommand = false;
-        m_frame->OnNetlistChanged( aUpdater, &runDragCommand );
+        m_frame->OnNetlistChanged( aUpdater, &runDragCommand, aInteractive );
     }
 
     bool RevertToSaved() override

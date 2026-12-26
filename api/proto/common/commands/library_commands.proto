@@ -250,13 +250,14 @@ message DeleteLibraryItem
   kiapi.common.types.LibraryIdentifier id = 2;
 }
 
-// Creates an empty library on disk and adds a row for it to the given table.  The uri is used
+// Adds a row for a new library to the given table and creates the empty library on disk (compare
+// CreateLibrary, which creates the library of a row that already exists).  The uri is used
 // as written (it may contain ${KIPRJMOD} and other variables); when empty, a KiCad-format
 // library named after the nickname is created in the project folder (project scope) or the
 // user's documents folder (global scope).
 // Returns LibraryTableRow
 // Since 11.0
-message CreateLibrary
+message CreateLibraryInTable
 {
   LibraryType type = 1;
 
@@ -435,6 +436,23 @@ message LoadAllLibraries
 {
   // Types of libraries to load; empty means all types
   repeated kiapi.common.types.LibraryType type = 1;
+}
+
+// Creates the on-disk library (directory and/or file, according to the plugin) for an
+// existing row in the given library table.  The row must already exist and the target
+// path must be writable.
+// Returns LibraryCommandStatus
+// Since: 11.0
+message CreateLibrary
+{
+  // Type of library to create
+  kiapi.common.types.LibraryType type = 1;
+
+  // Which table contains the row.  LTS_BOTH is invalid here.
+  kiapi.common.types.LibraryTableScope scope = 2;
+
+  // Nickname of the existing table row to create
+  string nickname = 3;
 }
 
 /*

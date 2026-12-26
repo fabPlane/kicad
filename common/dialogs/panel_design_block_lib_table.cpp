@@ -780,11 +780,11 @@ void PANEL_DESIGN_BLOCK_LIB_TABLE::browseLibrariesHandler( wxCommandEvent& event
     for( const wxString& filePath : files )
     {
         wxFileName fn( filePath );
-        wxString   nickname = LIB_ID::FixIllegalChars( fn.GetName(), true );
+        wxString   nickname = LIB_ID::FixIllegalLibNicknameChars( fn.GetName() );
         bool       doAdd = true;
 
         if( fileType == DESIGN_BLOCK_IO_MGR::KICAD_SEXP && fn.GetExt() != FILEEXT::KiCadDesignBlockLibPathExtension )
-            nickname = LIB_ID::FixIllegalChars( fn.GetFullName(), true ).wx_str();
+            nickname = LIB_ID::FixIllegalLibNicknameChars( fn.GetFullName() ).wx_str();
 
         if( cur_model()->ContainsNickname( nickname ) )
         {
@@ -864,6 +864,7 @@ bool PANEL_DESIGN_BLOCK_LIB_TABLE::TransferDataFromWindow()
             return false;
 
         m_parent->m_GlobalTableChanged = true;
+        manager.AbortAsyncLoads( LIBRARY_TABLE_TYPE::DESIGN_BLOCK );
         *globalTable.value() = get_model( 0 )->Table();
 
         globalTable.value()->Save( true ).map_error(
@@ -888,6 +889,7 @@ bool PANEL_DESIGN_BLOCK_LIB_TABLE::TransferDataFromWindow()
                 return false;
 
             m_parent->m_ProjectTableChanged = true;
+            manager.AbortAsyncLoads( LIBRARY_TABLE_TYPE::DESIGN_BLOCK );
             *projectTable.value() = get_model( 1 )->Table();
 
             projectTable.value()->Save( true ).map_error(

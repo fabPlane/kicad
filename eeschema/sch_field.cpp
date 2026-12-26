@@ -345,6 +345,21 @@ wxString SCH_FIELD::GetShownText( const SCH_SHEET_PATH* aPath, RESOLUTION_CONTEX
 }
 
 
+wxString SCH_FIELD::ResolveUri( const wxString& aUri ) const
+{
+    const SCH_SHEET_PATH* sheetPath = nullptr;
+
+    if( SCHEMATIC* schematic = Schematic() )
+        sheetPath = &schematic->CurrentSheet();
+
+    wxString uri = ResolveText( aUri, sheetPath );
+
+    FinalizeTextVarExpansion( uri, FOR_URI );
+
+    return uri;
+}
+
+
 wxString SCH_FIELD::GetShownText( RESOLUTION_CONTEXT aContext, int aDepth ) const
 {
     if( SCHEMATIC* schematic = Schematic() )
@@ -586,27 +601,34 @@ const BOX2I SCH_FIELD::GetBoundingBox() const
 }
 
 
+bool SCH_FIELD::isAxisFlipped( const VECTOR2I& aAxis ) const
+{
+    // Orientation only, so empty or variant-resolved text cannot change the answer
+    VECTOR2I placed = aAxis;
+    VECTOR2I drawn = aAxis;
+
+    if( IsMirrored() )
+        placed.x = -placed.x;
+
+    RotatePoint( placed, GetTextAngle() );
+
+    if( m_parent && m_parent->Type() == SCH_SYMBOL_T )
+        placed = static_cast<SCH_SYMBOL*>( m_parent )->GetTransform().TransformCoordinate( placed );
+
+    if( GetDrawRotation().IsVertical() )
+        RotatePoint( drawn, ANGLE_VERTICAL );
+
+    return placed.Dot( drawn ) < 0;
+}
+
+
 bool SCH_FIELD::IsHorizJustifyFlipped() const
 {
-    VECTOR2I render_center = GetBoundingBox().Centre();
-    VECTOR2I pos = GetPosition();
-
     switch( GetHorizJustify() )
     {
     case GR_TEXT_H_ALIGN_LEFT:
-        if( GetDrawRotation().IsVertical() )
-            return render_center.y > pos.y;
-        else
-            return render_center.x < pos.x;
-
-    case GR_TEXT_H_ALIGN_RIGHT:
-        if( GetDrawRotation().IsVertical() )
-            return render_center.y < pos.y;
-        else
-            return render_center.x > pos.x;
-
-    default:
-        return false;
+    case GR_TEXT_H_ALIGN_RIGHT: return isAxisFlipped( VECTOR2I( 1, 0 ) );
+    default:                    return false;
     }
 }
 
@@ -635,25 +657,11 @@ GR_TEXT_H_ALIGN_T SCH_FIELD::GetEffectiveHorizJustify() const
 
 bool SCH_FIELD::IsVertJustifyFlipped() const
 {
-    VECTOR2I render_center = GetBoundingBox().Centre();
-    VECTOR2I pos = GetPosition();
-
     switch( GetVertJustify() )
     {
     case GR_TEXT_V_ALIGN_TOP:
-        if( GetDrawRotation().IsVertical() )
-            return render_center.x < pos.x;
-        else
-            return render_center.y < pos.y;
-
-    case GR_TEXT_V_ALIGN_BOTTOM:
-        if( GetDrawRotation().IsVertical() )
-            return render_center.x > pos.x;
-        else
-            return render_center.y > pos.y;
-
-    default:
-        return false;
+    case GR_TEXT_V_ALIGN_BOTTOM: return isAxisFlipped( VECTOR2I( 0, 1 ) );
+    default:                     return false;
     }
 }
 
@@ -839,6 +847,8 @@ void SCH_FIELD::OnScintillaCharAdded( SCINTILLA_TRICKS* aScintillaTricks, wxStyl
     else if( textVarRef( start ) )
     {
         partial = scintilla->GetTextRange( start, pos );
+
+        AppendCustomPropertyTextVars( &autocompleteTokens );
 
         SCH_SYMBOL*     symbol = dynamic_cast<SCH_SYMBOL*>( parent );
         SCH_SHEET*      sheet = dynamic_cast<SCH_SHEET*>( parent );

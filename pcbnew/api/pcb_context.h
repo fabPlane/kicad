@@ -46,7 +46,8 @@ public:
      */
     virtual bool SaveBoardAs( const wxString& aFileName ) = 0;
 
-    virtual bool SavePcbCopy( const wxString& aFileName, bool aCreateProject, bool aHeadless ) = 0;
+    virtual bool SavePcbCopy( const wxString& aFileName, bool aCreateProject, bool aHeadless,
+                              bool aOverwrite = false ) = 0;
 
     /**
      * Read a netlist file and preload component footprints.
@@ -65,7 +66,7 @@ public:
     /**
      * Post-import board sync (nets, classes, DRC, ratsnest, new footprint placement).
      */
-    virtual void OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater ) = 0;
+    virtual void OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool aInteractive = true ) = 0;
 
     // Reload the board from disk, discarding unsaved changes; returns false if there is no
     // saved file to revert to or the reload failed

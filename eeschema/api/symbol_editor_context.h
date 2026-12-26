@@ -65,6 +65,9 @@ public:
     /// Save a copy of the current symbol to the given library file, without user interaction
     virtual bool SaveSymbolCopy( const wxString& aFileName, bool aOverwrite ) = 0;
 
+    /// Save a copy of the current symbol into an existing library under the given LIB_ID
+    virtual bool SaveSymbolCopyInLibrary( const LIB_ID& aTargetId, bool aOverwrite ) = 0;
+
     /// Reload the current symbol from its library, discarding unsaved changes
     virtual bool RevertSymbol() = 0;
 
@@ -90,5 +93,12 @@ bool SaveSymbolCopyToFile( const LIB_SYMBOL& aSymbol, const wxString& aFileName,
  */
 bool SaveSymbolCopyToLibrary( const LIB_SYMBOL& aSymbol, PROJECT* aProject, const wxString& aLibraryName,
                               const wxString& aSymbolName, bool aOverwrite, wxString* aError );
+
+/**
+ * Shared implementation of SaveSymbolCopyInLibrary for all contexts; writes a copy of the
+ * given symbol into an existing library, naming it according to aTargetId.
+ */
+bool SaveSymbolCopyToLibrary( const LIB_SYMBOL& aSymbol, PROJECT& aProject, const LIB_ID& aTargetId,
+                              bool aOverwrite );
 
 #endif // KICAD_SYMBOL_EDITOR_CONTEXT_H

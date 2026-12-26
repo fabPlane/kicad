@@ -23,6 +23,7 @@
 #include <eda_item.h>
 #include <embedded_files.h>
 #include <erc/erc_exclusion.h>
+#include <erc/erc_settings.h>
 #include <properties/property_mgr.h>
 #include <schematic_holder.h>
 #include <sch_rtree.h>
@@ -51,6 +52,7 @@ class PROJECT;
 class SCH_COMMIT;
 class SCH_LINE;
 class SCH_SCREEN;
+class SCH_SCREENS;
 class SCH_SHEET;
 class SCH_SHEET_LIST;
 class SCH_GLOBALLABEL;
@@ -59,6 +61,14 @@ class PROGRESS_REPORTER;
 class TOOL_MANAGER;
 class wxFileName;
 class PICKED_ITEMS_LIST;
+
+
+/**
+ * Define a standard error handler for annotation errors.
+ */
+typedef std::function<void( ERCE_T aType, const wxString& aMsg, SCH_REFERENCE* aItemA,
+                            SCH_REFERENCE* aItemB )> ANNOTATION_ERROR_HANDLER;
+
 
 namespace SCH_CONNECTIVITY
 {
@@ -306,6 +316,9 @@ public:
     static wxFileName TopLevelSheetFile( const TOP_LEVEL_SHEET_INFO& aSheet, const wxString& aProjectPath,
                                          bool aLegacy );
 
+    /// The listed top-level sheets this schematic did not load.
+    std::vector<TOP_LEVEL_SHEET_INFO> UnresolvedTopLevelSheets() const;
+
     /**
      * Check if a UUID names one of this schematic's top level sheets.
      *
@@ -429,6 +442,12 @@ public:
     const EMBEDDED_FILES* GetEmbeddedFiles() const;
 
     /**
+     * @return the embedded worksheet the drawing sheet setting links to, or nullptr when the
+     *         setting names no embedded file or the file is not a worksheet.
+     */
+    const EMBEDDED_FILES::EMBEDDED_FILE* GetEmbeddedDrawingSheet() const;
+
+    /**
      * Return a pointer to a bus alias object for the given label, or null if one
      * doesn't exist.
      */
@@ -548,6 +567,12 @@ public:
      * @param aOnSplit receives the retained wire and its new segment to preserve import provenance.
      */
     int FixupJunctionsAfterImport( const std::function<void( SCH_LINE*, SCH_LINE* )>& aOnSplit = {} );
+
+    /**
+     * Add junctions to the given screens only, for imports that are not rooted at this schematic.
+     */
+    int FixupJunctionsAfterImport( SCH_SCREENS& aScreens,
+                                   const std::function<void( SCH_LINE*, SCH_LINE* )>& aOnSplit = {} );
 
     /**
      * Scan existing markers and record data from any that are Excluded.
@@ -692,6 +717,9 @@ public:
                                  PICKED_ITEMS_LIST*                aLastChangeList = nullptr,
                                  bool aCleanupDone = false );
 
+    /// Checks annotation on this schematic, returning the total number of errors
+    int CheckAnnotateAll( ANNOTATION_ERROR_HANDLER aErrorHandler );
+
     /**
      * Store all existing annotations in the REFDES_TRACKER.
      * This is useful when adding existing sheets or enabling tracking for the first time.
@@ -737,7 +765,7 @@ public:
      * @param aVariantName is the name of the variant to remove.
      * @param aCommit is an optional SCH_COMMIT for undo/redo support.
      */
-    void DeleteVariant( const wxString& aVariantName, SCH_COMMIT* aCommit );
+    void DeleteVariant( wxString aVariantName, SCH_COMMIT* aCommit );
 
     void AddVariant( const wxString& aVariantName );
 
@@ -750,7 +778,7 @@ public:
      * @param aNewName is the new name for the variant.
      * @param aCommit is an optional SCH_COMMIT for undo/redo support.
      */
-    void RenameVariant( const wxString& aOldName, const wxString& aNewName, SCH_COMMIT* aCommit );
+    void RenameVariant( wxString aOldName, wxString aNewName, SCH_COMMIT* aCommit );
 
     /**
      * Copy a variant from @a aSourceVariant to @a aNewVariant.
@@ -803,7 +831,7 @@ public:
      * deleted with it.  This is primarily used internally and by the undo code.)
      * @param aVariantName
      */
-    void DeleteVariantDefinition( const wxString& aVariantName );
+    void DeleteVariantDefinition( wxString aVariantName );
 
     /**
      * Take the variant list from the project file again after it was reread.  Variants the

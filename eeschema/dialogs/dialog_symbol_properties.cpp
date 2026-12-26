@@ -20,6 +20,7 @@
 #include "dialog_symbol_properties.h"
 
 #include <algorithm>
+#include <deque>
 #include <memory>
 
 #include <bitmaps.h>
@@ -46,6 +47,7 @@
 #include <sch_sheet_path.h>
 #include <tool/tool_manager.h>
 #include <tools/sch_actions.h>
+#include <tools/sch_mdw_part_tool.h>
 
 #include <dialog_sim_model.h>
 #include <panel_embedded_files.h>
@@ -298,7 +300,50 @@ public:
                    } );
     }
 
+    // Rows point at copies of their library pins, since the schematic can replace the symbol's
+    // part while the quasi-modal dialog is open
+    void LoadPins( const SCH_SYMBOL& aSymbol )
+    {
+        const int oldRows = GetNumberRows();
+
+        clear();
+        m_libPins.clear();
+
+        for( const std::unique_ptr<SCH_PIN>& pin : aSymbol.GetRawPins() )
+        {
+            SCH_PIN& row = emplace_back( *pin );
+
+            if( const SCH_PIN* libPin = pin->GetLibPin() )
+            {
+                SCH_PIN& definition = m_libPins.emplace_back( *libPin );
+                definition.SetParent( nullptr );
+                row.SetLibPin( &definition );
+            }
+        }
+
+        SortRows( COL_NUMBER, true );
+        BuildAttrs();
+
+        // A Symbol Editor save can change the pin count, and the grid caches its row count
+        if( wxGrid* grid = GetView() )
+        {
+            const int newRows = GetNumberRows();
+
+            if( newRows < oldRows )
+            {
+                wxGridTableMessage msg( this, wxGRIDTABLE_NOTIFY_ROWS_DELETED, newRows, oldRows - newRows );
+                grid->ProcessTableMessage( msg );
+            }
+            else if( newRows > oldRows )
+            {
+                wxGridTableMessage msg( this, wxGRIDTABLE_NOTIFY_ROWS_APPENDED, newRows - oldRows );
+                grid->ProcessTableMessage( msg );
+            }
+        }
+    }
+
 protected:
+    std::deque<SCH_PIN>          m_libPins; // deque keeps row pointers valid as it grows
     std::vector<wxGridCellAttr*> m_nameAttrs;
     wxGridCellAttr*              m_readOnlyAttr;
     wxGridCellAttr*              m_typeAttr;
@@ -338,6 +383,17 @@ DIALOG_SYMBOL_PROPERTIES::DIALOG_SYMBOL_PROPERTIES( SCH_EDIT_FRAME* aParent, SCH
     if( m_symbol->GetEmbeddedFiles() )
     {
         m_embeddedFiles = new PANEL_EMBEDDED_FILES( m_notebook1, m_symbol->GetEmbeddedFiles(), 0, embeddedFilesStack );
+
+        // A Symbol Editor save replaces the symbol's part while this quasi-modal dialog is open
+        m_embeddedFiles->SetFilesResolver(
+                [this]() -> EMBEDDED_FILES*
+                {
+                    if( EMBEDDED_FILES* files = m_symbol->GetEmbeddedFiles() )
+                        return files;
+
+                    return m_part->GetEmbeddedFiles();
+                } );
+
         m_notebook1->AddPage( m_embeddedFiles, _( "Embedded Files" ) );
         embeddedFilesStack.push_back( m_embeddedFiles->GetLocalFiles() );
     }
@@ -392,13 +448,7 @@ DIALOG_SYMBOL_PROPERTIES::DIALOG_SYMBOL_PROPERTIES( SCH_EDIT_FRAME* aParent, SCH
     else
     {
         m_dataModel = new SCH_PIN_TABLE_DATA_MODEL();
-
-        // Make a copy of the pins for editing
-        for( const std::unique_ptr<SCH_PIN>& pin : m_symbol->GetRawPins() )
-            m_dataModel->push_back( *pin );
-
-        m_dataModel->SortRows( COL_NUMBER, true );
-        m_dataModel->BuildAttrs();
+        m_dataModel->LoadPins( *m_symbol );
 
         m_pinGrid->SetTable( m_dataModel );
     }
@@ -430,12 +480,16 @@ DIALOG_SYMBOL_PROPERTIES::DIALOG_SYMBOL_PROPERTIES( SCH_EDIT_FRAME* aParent, SCH
     CallAfter( &DIALOG_SYMBOL_PROPERTIES::HandleDelayedSelection, 0, FDC_VALUE );
     CallAfter( &DIALOG_SYMBOL_PROPERTIES::HandleDelayedFocus, 0, FDC_VALUE );
 
+    SCH_MDW_PART_TOOL* partTool = aParent->GetToolManager()->GetTool<SCH_MDW_PART_TOOL>();
+
+    m_assignPartBtn->Show( partTool && partTool->CanAssignPart( *aSymbol ) );
+
     // Remind user that they are editing the current variant.
     wxString variantName = aParent->Schematic().GetCurrentVariant();
 
     if( !variantName.IsEmpty() )
     {
-        SetTitle( GetTitle() + wxS( " - " ) + variantName + _( " Design Variant" ) );
+        SetTitle( GetTitle() + wxS( " - " ) + variantName + wxS( " " ) + _( "Design Variant" ) );
 
         m_changeSymbolBtn->SetLabel( _( "Set Variant Symbol..." ) );
 
@@ -632,6 +686,10 @@ bool DIALOG_SYMBOL_PROPERTIES::TransferDataToWindow()
 
     m_LocalPower->Enable( libSymbol && libSymbol->IsPower() );
 
+    m_openShowPinNumbers = m_ShowPinNumButt->GetValue();
+    m_openShowPinNames = m_ShowPinNameButt->GetValue();
+    m_openLocalPower = m_LocalPower->GetValue();
+
     // Set the symbol's library name.
     m_tcLibraryID->SetValue( UnescapeString( m_symbol->GetLibId().Format() ) );
 
@@ -824,11 +882,10 @@ bool DIALOG_SYMBOL_PROPERTIES::TransferDataFromWindow()
         commit.Modify( m_symbol, currentScreen );
 
     // Apply pin-map edits after the undo snapshot so undo restores them (issue #2282).
-    if( LIB_SYMBOL* libSymbol = m_symbol->GetLibSymbolRef().get() )
-    {
-        m_pinMapPanel->ApplyToSymbol( libSymbol );
+    LIB_SYMBOL* libSymbol = m_symbol->GetLibSymbolRef().get();
+
+    if( libSymbol && m_pinMapPanel->ApplyToSymbol( libSymbol ) )
         GetParent()->Schematic().SyncLibSymbolPinMaps( m_symbol->GetSchSymbolLibraryName(), *libSymbol, &commit );
-    }
 
     // Save current flags which could be modified by next change settings
     EDA_ITEM_FLAGS flags = m_symbol->GetFlags();
@@ -856,9 +913,15 @@ bool DIALOG_SYMBOL_PROPERTIES::TransferDataFromWindow()
     case 2: m_symbol->SetOrientation( SYM_MIRROR_Y ); break;
     }
 
-    m_symbol->SetShowPinNames( m_ShowPinNameButt->GetValue() );
-    m_symbol->SetShowPinNumbers( m_ShowPinNumButt->GetValue() );
-    m_symbol->SetLocalPowerProp( m_LocalPower->GetValue() );
+    // These live in the library part, which a Symbol Editor save may have changed since open
+    if( m_ShowPinNameButt->GetValue() != m_openShowPinNames )
+        m_symbol->SetShowPinNames( m_ShowPinNameButt->GetValue() );
+
+    if( m_ShowPinNumButt->GetValue() != m_openShowPinNumbers )
+        m_symbol->SetShowPinNumbers( m_ShowPinNumButt->GetValue() );
+
+    if( m_LocalPower->GetValue() != m_openLocalPower )
+        m_symbol->SetLocalPowerProp( m_LocalPower->GetValue() );
 
     // Restore m_Flag modified by SetUnit() and other change settings from the dialog
     m_symbol->ClearFlags();
@@ -1132,6 +1195,13 @@ void DIALOG_SYMBOL_PROPERTIES::OnEditLibrarySymbol( wxCommandEvent&  )
 }
 
 
+void DIALOG_SYMBOL_PROPERTIES::OnAssignPart( wxCommandEvent& )
+{
+    if( TransferDataFromWindow() )
+        EndDialogShim( SYMBOL_PROPS_WANT_ASSIGN_PART );
+}
+
+
 void DIALOG_SYMBOL_PROPERTIES::OnUpdateSymbol( wxCommandEvent&  )
 {
     if( TransferDataFromWindow() )
@@ -1331,13 +1401,7 @@ void DIALOG_SYMBOL_PROPERTIES::OnUnitChoice( wxCommandEvent& event )
         m_symbol->SetUnit( unit_selection );
 
         // Rebuild a copy of the pins of the new unit for editing
-        m_dataModel->clear();
-
-        for( const std::unique_ptr<SCH_PIN>& pin : m_symbol->GetRawPins() )
-            m_dataModel->push_back( *pin );
-
-        m_dataModel->SortRows( COL_NUMBER, true );
-        m_dataModel->BuildAttrs();
+        m_dataModel->LoadPins( *m_symbol );
 
         m_symbol->SetUnit( old_unit );
 

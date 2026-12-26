@@ -52,7 +52,7 @@ fs::path ExportOdb( const BOARD& aBoard, const fs::path& aDir, const std::string
     props["units"] = aUnits;
     props["sigfig"] = aSigfig;
 
-    odbExporter.SaveBoard( KI_TEST::ToWxPath( aDir ), const_cast<BOARD&>( aBoard ), &props );
+    odbExporter.SaveBoard( FromFsPath( aDir ), const_cast<BOARD&>( aBoard ), &props );
 
     return aDir;
 }
@@ -120,6 +120,13 @@ OdbFeatureFile::OdbFeatureFile( const fs::path& aFile )
 
             if( space != std::string::npos )
                 m_names.emplace( line.substr( space + 1 ), line.substr( 1, space - 1 ) );
+        }
+        else if( line.rfind( "&", 0 ) == 0 )
+        {
+            size_t space = line.find( ' ' );
+
+            if( space != std::string::npos )
+                m_texts.emplace( line.substr( 1, space - 1 ), line.substr( space + 1 ) );
         }
         else if( line.rfind( "CMP ", 0 ) == 0
                  || ( line.size() > 2 && line[1] == ' '
@@ -201,13 +208,50 @@ size_t OdbFeatureFile::CountRecordsWithValue( const std::string& aName, const st
 }
 
 
+std::set<std::string> OdbFeatureFile::TextValues( const std::string& aName ) const
+{
+    std::set<std::string> values;
+
+    auto name = m_names.find( aName );
+
+    if( name == m_names.end() )
+        return values;
+
+    const std::string prefix = name->second + "=";
+
+    for( const std::string& record : m_records )
+    {
+        size_t start = record.find( ';' );
+
+        if( start == std::string::npos )
+            continue;
+
+        std::stringstream attributes( record.substr( start + 1 ) );
+        std::string       attribute;
+
+        while( std::getline( attributes, attribute, ',' ) )
+        {
+            if( attribute.rfind( prefix, 0 ) != 0 )
+                continue;
+
+            auto text = m_texts.find( attribute.substr( prefix.size() ) );
+
+            if( text != m_texts.end() )
+                values.insert( text->second );
+        }
+    }
+
+    return values;
+}
+
+
 ODB_PRODUCT::ODB_PRODUCT( const fs::path& aRoot )
 {
     wxString stepName;
     wxString block;
     ODB_MATRIX_ROW row;
 
-    FILE_LINE_READER reader( KI_TEST::ToWxPath( aRoot / "matrix" / "matrix" ) );
+    FILE_LINE_READER reader( FromFsPath( aRoot / "matrix" / "matrix" ) );
 
     while( const char* line = reader.ReadLine() )
     {
@@ -271,7 +315,7 @@ ODB_PRODUCT::ODB_PRODUCT( const fs::path& aRoot )
 
     for( const fs::directory_entry& entry : fs::directory_iterator( aRoot / "steps", ec ) )
     {
-        if( entry.is_directory() && KI_TEST::ToWxPath( entry.path().filename() ).IsSameAs( stepName, false ) )
+        if( entry.is_directory() && FromFsPath( entry.path().filename() ).IsSameAs( stepName, false ) )
             m_stepDir = entry.path();
     }
 }
@@ -285,9 +329,9 @@ wxString ODB_PRODUCT::LayerFile( const wxString& aLayer, const wxString& aFile )
 
     for( const fs::directory_entry& entry : fs::directory_iterator( layersRoot, ec ) )
     {
-        if( entry.is_directory() && KI_TEST::ToWxPath( entry.path().filename() ).IsSameAs( aLayer, false ) )
+        if( entry.is_directory() && FromFsPath( entry.path().filename() ).IsSameAs( aLayer, false ) )
             layerDir = entry.path();
     }
 
-    return KI_TEST::ToWxPath( layerDir / KI_TEST::ToFsPath( aFile ) );
+    return FromFsPath( layerDir / ToFsPath( aFile ) );
 }

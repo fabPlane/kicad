@@ -24,12 +24,18 @@
 
 #include <qa_utils/wx_utils/unit_test_utils.h>
 
+#include <settings/app_settings.h>
 #include <settings/color_settings.h>
 #include <settings/common_settings.h>
 #include <settings/json_settings.h>
 #include <settings/parameters.h>
 #include <settings/settings_manager.h>
 
+#include <env_vars.h>
+#include <pgm_base.h>
+#include <qa_utils/env_var_utils.h>
+
+#include <git/kicad_git_common.h>
 #include <json_common.h>
 #include <kiplatform/io.h>
 #include <kiway.h>
@@ -191,6 +197,44 @@ BOOST_AUTO_TEST_CASE( ColorThemeNotRewrittenWhenUnchanged )
 }
 
 
+// https://gitlab.com/kicad/code/kicad/-/issues/22772
+// The third-party path is a user-entered value, so it may reference another variable. It has to
+// be resolved before the colors directory under it is scanned.
+BOOST_AUTO_TEST_CASE( ThirdPartyColorsFoundThroughNestedEnvVar )
+{
+    fs::path colorsDir = m_tempDir / "3rdparty" / "colors";
+    fs::create_directories( colorsDir );
+
+    {
+        COLOR_SETTINGS seed( wxString( ( colorsDir / "qa_nested_theme" ).string() ), true );
+        seed.SetName( wxS( "QA Nested Theme" ) );
+        seed.SaveToFile( wxEmptyString, true );
+    }
+
+    SETTINGS_MANAGER& manager = Pgm().GetSettingsManager();
+    bool              found = false;
+
+    {
+        KI_TEST::SCOPED_PROCESS_ENV_VAR root( wxS( "KICAD_QA_3RD_PARTY_ROOT" ), wxString( m_tempDir.string() ) );
+        KI_TEST::SCOPED_PGM_ENV_VAR     thirdParty( ENV_VAR::GetVersionedEnvVarName( wxS( "3RD_PARTY" ) ),
+                                                    wxS( "${KICAD_QA_3RD_PARTY_ROOT}/3rdparty" ) );
+
+        manager.ReloadColorSettings();
+
+        for( COLOR_SETTINGS* settings : manager.GetColorSettingsList() )
+        {
+            if( settings->GetName() == wxS( "QA Nested Theme" ) )
+                found = true;
+        }
+    }
+
+    // Leave the shared manager holding the themes the rest of the tests expect
+    manager.ReloadColorSettings();
+
+    BOOST_CHECK_MESSAGE( found, "no theme was loaded from the resolved third-party path" );
+}
+
+
 // History compare joins a native temp dir with "/" and then looked the project up by that spelling
 BOOST_AUTO_TEST_CASE( GetProjectMatchesAnySpellingOfTheLoadedPath )
 {
@@ -209,6 +253,40 @@ BOOST_AUTO_TEST_CASE( GetProjectMatchesAnySpellingOfTheLoadedPath )
 
     BOOST_REQUIRE( project );
     BOOST_CHECK_EQUAL( project->GetProjectFullName(), projectPath );
+}
+
+
+// The Version Control pane learns of a project save only through the repository session's listeners
+BOOST_AUTO_TEST_CASE( SaveProjectRefreshesGitListeners )
+{
+    wxString projectPath = Path( "listeners.kicad_pro" );
+
+    {
+        std::ofstream out( projectPath.ToStdString() );
+        out << R"({"meta": {"filename": "listeners.kicad_pro", "version": 3}})";
+    }
+
+    SETTINGS_MANAGER mgr;
+    BOOST_REQUIRE( mgr.LoadProject( projectPath, false ) );
+
+    PROJECT* project = mgr.GetProject( projectPath );
+    BOOST_REQUIRE( project );
+
+    int refreshed = 0;
+    int saved = 0;
+    int owner = 0;
+
+    // A listener that saves again must not be called again by its own save
+    project->GetGitCommon()->AddRefreshListener( &owner,
+                                                 [&]()
+                                                 {
+                                                     refreshed++;
+                                                     saved += mgr.SaveProject( wxEmptyString, project ) ? 1 : 0;
+                                                 } );
+
+    BOOST_REQUIRE( mgr.SaveProject( wxEmptyString, project ) );
+    BOOST_CHECK_EQUAL( refreshed, 1 );
+    BOOST_CHECK_EQUAL( saved, 1 );
 }
 
 
@@ -387,6 +465,33 @@ BOOST_AUTO_TEST_CASE( ProjectOwnsItsLockBeforeTheChangeIsAnnounced )
 
     BOOST_CHECK( project->GetProjectLock() != nullptr );
     BOOST_CHECK( wxFileName::FileExists( LOCKFILE::LockPathFor( projectPath ) ) );
+}
+
+
+BOOST_AUTO_TEST_SUITE_END()
+
+
+BOOST_AUTO_TEST_SUITE( AppSettings )
+
+
+// The JSON path is a compatibility contract: renaming it silently drops every toolbar group
+// selection already remembered in a user's config.  Both halves are action names, never the
+// group's translated display name, so the keys survive a UI language change.
+BOOST_AUTO_TEST_CASE( ToolbarGroupSelectionsRoundTrip )
+{
+    APP_SETTINGS_BASE cfg( "test_app_settings", 0 );
+
+    cfg.m_ToolbarGroupSelections[wxS( "eeschema.InteractiveDrawing.placeLabel" )] =
+            wxS( "eeschema.InteractiveDrawing.placeGlobalLabel" );
+    cfg.Store();
+
+    BOOST_CHECK( cfg.Contains( "appearance.toolbar_group_selections" ) );
+
+    cfg.m_ToolbarGroupSelections.clear();
+    cfg.Load();
+
+    BOOST_CHECK_EQUAL( cfg.m_ToolbarGroupSelections[wxS( "eeschema.InteractiveDrawing.placeLabel" )],
+                       wxS( "eeschema.InteractiveDrawing.placeGlobalLabel" ) );
 }
 
 

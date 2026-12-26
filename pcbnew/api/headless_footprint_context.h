@@ -57,7 +57,8 @@ public:
 
     bool SaveFootprint( FOOTPRINT* aFootprint ) override;
 
-    bool SaveFootprintInLibrary( FOOTPRINT* aFootprint, const wxString& aLibraryName ) override;
+    bool SaveFootprintInLibrary( FOOTPRINT* aFootprint, const wxString& aLibraryName,
+                                 bool aOverwrite = true ) override;
 
     bool OpenFootprint( const LIB_ID& aFPID ) override;
 

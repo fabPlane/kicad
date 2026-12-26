@@ -60,9 +60,9 @@ public:
     void     SetPassword( const wxString& aPassword ) { m_txtPassword->SetValue( aPassword ); }
     wxString GetPassword() const { return m_txtPassword->GetValue(); }
 
-    void SetRepoSSHPath( const wxString& aPath ) { m_fpSSHKey->SetFileName( aPath ); }
-    /// The private key, also when its .pub was picked.
-    wxString GetRepoSSHPath() const { return KIGIT::PrivateKeyPath( m_fpSSHKey->GetFileName().GetFullPath() ); }
+    void SetRepoSSHPath( const wxString& aPath );
+    /// The private key, also when its .pub was picked. Empty when the box is unticked or the remote is not SSH
+    wxString GetRepoSSHPath() const;
 
     void     SetEncrypted( bool aEncrypted = true );
 
@@ -96,10 +96,15 @@ private:
 
     void updateAuthControls();
     void updateURLData();
+
+    /// Fill in the account saved for the address once it is complete, unless the user typed a name
+    void fillAccount();
+
     bool extractClipboardData();
 
     git_repository* m_repository;
     wxString        m_incomeURL;
+    wxString        m_filledAccount; ///< The name fillAccount() last put in the username field
 
     bool            m_tempRepo;
     wxString        m_tempPath;

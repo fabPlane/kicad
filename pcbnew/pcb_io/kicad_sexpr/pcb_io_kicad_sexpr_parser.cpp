@@ -112,6 +112,7 @@ void PCB_IO_KICAD_SEXPR_PARSER::init()
     m_layerMasks.clear();
     m_resetKIIDMap.clear();
     m_linkedZones.clear();
+    m_teardropUuids.clear();
 
     // Add untranslated default (i.e. English) layernames.
     // Some may be overridden later if parsing a board rather than a footprint.
@@ -2967,6 +2968,52 @@ void PCB_IO_KICAD_SEXPR_PARSER::parseDrillSymbolProfile()
             NeedRIGHT();
             break;
 
+        case T_tolerance:
+            for( token = NextTok(); token != T_RIGHT; token = NextTok() )
+            {
+                if( token != T_LEFT )
+                    Expecting( T_LEFT );
+
+                token = NextTok();
+
+                if( token == T_drill )
+                {
+                    token = NextTok();
+
+                    if( token != T_plated && token != T_non_plated )
+                        Expecting( "plated or non_plated" );
+
+                    const bool notPlated = token == T_non_plated;
+                    const int  diameter = parseBoardUnits( "drill tolerance diameter" );
+
+                    DRILL_TOLERANCE stated;
+                    stated.m_Plus = std::abs( parseBoardUnits( "drill tolerance plus" ) );
+                    stated.m_Minus = std::abs( parseBoardUnits( "drill tolerance minus" ) );
+                    NeedRIGHT();
+
+                    profile.SetToleranceOverride( notPlated, diameter, stated );
+                    continue;
+                }
+
+                if( token != T_plated && token != T_non_plated )
+                {
+                    skipCurrent();
+                    continue;
+                }
+
+                DRILL_TOLERANCE tol;
+                tol.m_Plus = std::abs( parseBoardUnits( "drill tolerance plus" ) );
+                tol.m_Minus = std::abs( parseBoardUnits( "drill tolerance minus" ) );
+                NeedRIGHT();
+
+                if( token == T_plated )
+                    profile.SetPlatedTolerance( tol );
+                else
+                    profile.SetNonPlatedTolerance( tol );
+            }
+
+            break;
+
         case T_assignment:
         {
             std::string             key;
@@ -4221,6 +4268,10 @@ PCB_SHAPE* PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE( BOARD_ITEM* aParent )
         while( (token = NextTok() ) != T_RIGHT )
             parseOutlinePoints( outline );
 
+        // Normalize outline points, but keep A B A because two points are too few to save
+        if( outline.PointCount() > 3 )
+            outline.SetClosed( true );
+
         break;
     }
 
@@ -4648,8 +4699,12 @@ PCB_TEXT* PCB_IO_KICAD_SEXPR_PARSER::parsePCB_TEXT( BOARD_ITEM* aParent, PCB_TEX
         // Convert hidden footprint text (which is no longer supported) into a hidden field
         if( !text->IsVisible() && text->Type() == PCB_TEXT_T )
         {
-            wxString fieldName = GetUserFieldName( parentFP->GetFields().size(), UNTRANSLATED );
-            return new PCB_FIELD( *text.get(), FIELD_T::USER, fieldName );
+            wxString   fieldName = GetUserFieldName( parentFP->GetFields().size(), UNTRANSLATED );
+            PCB_FIELD* field = new PCB_FIELD( *text.get(), FIELD_T::USER, fieldName );
+
+            // Keep the discarded text's UUID, or every load mints a new one
+            field->SetUuidDirect( text->m_Uuid );
+            return field;
         }
     }
     else
@@ -5079,6 +5134,9 @@ void PCB_IO_KICAD_SEXPR_PARSER::parseTextBoxContent( PCB_TEXTBOX* aTextBox )
 
             while( (token = NextTok() ) != T_RIGHT )
                 parseOutlinePoints( aTextBox->GetPolyShape().Outline( 0 ) );
+
+            // Normalize outline points
+            aTextBox->GetPolyShape().Outline( 0 ).SetClosed( true );
 
             break;
 
@@ -7622,6 +7680,9 @@ PAD* PCB_IO_KICAD_SEXPR_PARSER::parsePAD( FOOTPRINT* aParent )
         case T_net:
             foundNet = true;
 
+            // A netcode read from an earlier net field says nothing about this one
+            foundNetcode = false;
+
             token = NextTok();
 
             // Legacy files (pre-10.0) will have a netcode written before the netname.  This netcode
@@ -9613,6 +9674,14 @@ void PCB_IO_KICAD_SEXPR_PARSER::parseViastack( PCB_VIA* aVia )
 
 ZONE* PCB_IO_KICAD_SEXPR_PARSER::parseZONE( BOARD_ITEM_CONTAINER* aParent )
 {
+    // Note to anyone refactoring this in the future: the zone parser handles all kinds of zones
+    // (copper, graphical, and rule area).  The separation between these in the *formatter* has
+    // not always been very clean.  For example, rule areas were written out with irrelevant
+    // properties for copper zones until KiCad 11.  So, for compatibility, look to how this
+    // parser works rather than the current state of the formatter.  The irrelevant properties
+    // need to still parse as valid even if they are then discarded.
+    // See for example: https://gitlab.com/kicad/code/kicad/-/work_items/26368
+
     wxCHECK_MSG( CurTok() == T_zone, nullptr,
                  wxT( "Cannot parse " ) + GetTokenString( CurTok() ) + wxT( " as ZONE." ) );
 
@@ -9621,6 +9690,7 @@ ZONE* PCB_IO_KICAD_SEXPR_PARSER::parseZONE( BOARD_ITEM_CONTAINER* aParent )
     int      hatchPitch = ZONE::GetDefaultHatchPitch();
     int      tmp;
     wxString legacyNetnameFromFile;    // the (non-authoratative) zone net name found in a legacy file
+    bool     hasUuid = false;
 
     // bigger scope since each filled_polygon is concatenated in here
     std::map<PCB_LAYER_ID, SHAPE_POLY_SET> pts;
@@ -9690,6 +9760,7 @@ ZONE* PCB_IO_KICAD_SEXPR_PARSER::parseZONE( BOARD_ITEM_CONTAINER* aParent )
         case T_uuid:
             NextTok();
             zone->SetUuidDirect( CurStrToKIID() );
+            hasUuid = true;
             NeedRIGHT();
             break;
 
@@ -10259,6 +10330,9 @@ ZONE* PCB_IO_KICAD_SEXPR_PARSER::parseZONE( BOARD_ITEM_CONTAINER* aParent )
 
                 NeedRIGHT();
 
+                // Normalize outline points
+                chain.SetClosed( true );
+
                 addedFilledPolygons |= !poly.IsEmpty();
             }
 
@@ -10472,6 +10546,23 @@ ZONE* PCB_IO_KICAD_SEXPR_PARSER::parseZONE( BOARD_ITEM_CONTAINER* aParent )
 
     if( m_board && zone->IsTeardropArea() && m_requiredVersion < 20230517 )
         m_board->SetLegacyTeardrops( true );
+
+    // The writer omits teardrop UUIDs so refills don't churn the file, and a random one per load
+    // makes every DRC report differ
+    if( zone->IsTeardropArea() && !hasUuid && !m_appendToExisting )
+    {
+        std::string key = "teardrop:" + LSET::Name( zone->GetFirstLayer() ).ToStdString();
+
+        for( auto it = zone->Outline()->CIterateWithHoles(); it; it++ )
+            key += fmt::format( ";{},{}", it->x, it->y );
+
+        KIID uuid = KIID::FromName( key );
+
+        while( !m_teardropUuids.insert( uuid ).second )
+            uuid.Increment();
+
+        zone->SetUuidDirect( uuid );
+    }
 
     // Clear flags used in zone edition:
     zone->SetNeedRefill( false );

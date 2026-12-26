@@ -29,10 +29,12 @@
 #include <api/api_handler_pcb.h>
 #include <api/api_job_registry.h>
 #include <api/api_jobs.h>
+#include <api/api_pcb_annotation.h>
 #include <api/api_pcb_utils.h>
 #include <api/api_enums.h>
 #include <api/api_server.h>
 #include <api/api_utils.h>
+#include <api/internal/annotation.pb.h>
 #include <api/common/commands/library_commands.pb.h>
 #include <api/cross_probe_client.h>
 #include <wx/log.h>
@@ -55,6 +57,7 @@
 #include <pcb_text.h>
 #include <pcb_textbox.h>
 #include <pcb_track.h>
+#include <generators/pcb_via_stack.h>
 #include <pcbnew_id.h>
 #include <pcb_marker.h>
 #include <pcb_3d_body.h>
@@ -63,7 +66,7 @@
 #include <drc/drc_engine.h>
 #include <drc/drc_item.h>
 #include <progress_reporter.h>
-#include <drc/drc_test_provider.h>
+#include <drc/drc_provider.h>
 #include <drawing_sheet/ds_proxy_view_item.h>
 #include <footprint_library_adapter.h>
 #include <kiface_ids.h>
@@ -136,6 +139,7 @@
 #include <wx/ffile.h>
 
 using namespace kiapi::common::commands;
+using namespace kiapi::internal;
 using namespace kiapi::board::commands;
 using types::CommandStatus;
 using types::DocumentType;
@@ -182,6 +186,9 @@ API_HANDLER_PCB::API_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext, PCB_EDI
             &API_HANDLER_PCB::handleGetNetClassForNets );
     registerHandler<RefillZones, Empty>( &API_HANDLER_PCB::handleRefillZones );
     registerHandler<ImportNetlist, ImportNetlistResponse>( &API_HANDLER_PCB::handleImportNetlist );
+    registerHandler<kiapi::common::commands::UpdateBoardFromSchematic,
+                    kiapi::common::commands::ForwardAnnotationResponse>(
+            &API_HANDLER_PCB::handleUpdateBoardFromSchematic );
     registerHandler<ImportSpecctraSession, ImportSpecctraSessionResponse>(
             &API_HANDLER_PCB::handleImportSpecctraSession );
     registerHandler<kiapi::board::tasks::StartRefillZonesTask, kiapi::common::tasks::StartTaskResponse>(
@@ -278,6 +285,119 @@ API_HANDLER_PCB::API_HANDLER_PCB( std::shared_ptr<PCB_CONTEXT> aContext, PCB_EDI
 
     registerHandler<PlaceFootprintFromLibrary, PlaceFromLibraryResponse>(
             &API_HANDLER_PCB::handlePlaceFootprintFromLibrary );
+}
+
+
+bool API_HANDLER_PCB::processApiRequest( KIWAY::FACE_T aFace, const std::string& aRequest,
+                                         std::string& aResponse )
+{
+    KIWAY* kiway = pcbContext()->GetKiway();
+
+    return kiway && kiway->ProcessApiRequest( aFace, aRequest, aResponse );
+}
+
+
+bool API_HANDLER_PCB::HandleInternalApiRequest( const std::string& aRequest, std::string& aResponse )
+{
+    ApiRequest envelope;
+
+    if( !envelope.ParseFromString( aRequest ) )
+        return false;
+
+    ApiResponse response;
+    WX_STRING_REPORTER reporter;
+
+    auto finish =
+            [&]( const google::protobuf::Message& aMessage, bool aSuccess )
+            {
+                response.mutable_message()->PackFrom( aMessage );
+
+                if( aSuccess )
+                {
+                    response.mutable_status()->set_status( kiapi::common::AS_OK );
+                }
+                else
+                {
+                    response.mutable_status()->set_status( kiapi::common::AS_BAD_REQUEST );
+                    response.mutable_status()->set_error_message( reporter.GetMessages().ToUTF8() );
+                }
+
+                aResponse = response.SerializeAsString();
+                return true;
+            };
+
+    auto reject =
+            [&]( const ApiResponseStatus& aStatus )
+            {
+                *response.mutable_status() = aStatus;
+                aResponse = response.SerializeAsString();
+                return true;
+            };
+
+    // TODO(JE) for now we only have two requests so this is inline.  Factor out later if needed.
+
+    GenerateNetlistRequest netlistRequest;
+
+    if( envelope.message().UnpackTo( &netlistRequest ) )
+    {
+        if( HANDLER_RESULT<bool> validation = validateDocument( netlistRequest.document() ); !validation )
+        {
+            return reject( validation.error() );
+        }
+
+        if( !m_commits.empty() )
+        {
+            ApiResponseStatus e;
+            e.set_status( ApiStatusCode::AS_BUSY );
+            e.set_error_message( "annotation cannot run while a commit is open" );
+            return reject( e );
+        }
+
+        if( std::optional<ApiResponseStatus> busy = checkForBusy() )
+            return reject( *busy );
+
+        GenerateNetlistResponse result;
+        std::string                              netlist;
+
+        result.set_success( GenerateBoardNetlist( *board(), netlist ) );
+        result.set_netlist( netlist );
+
+        return finish( result, result.success() );
+    }
+
+    RelinkFootprintsRequest relinkRequest;
+
+    if( envelope.message().UnpackTo( &relinkRequest ) )
+    {
+        if( HANDLER_RESULT<bool> validation = validateDocument( relinkRequest.board() ); !validation )
+        {
+            return reject( validation.error() );
+        }
+
+        if( !m_commits.empty() )
+        {
+            ApiResponseStatus e;
+            e.set_status( ApiStatusCode::AS_BUSY );
+            e.set_error_message( "annotation cannot run while a commit is open" );
+            return reject( e );
+        }
+
+        if( std::optional<ApiResponseStatus> busy = checkForBusy() )
+            return reject( *busy );
+
+        ANNOTATION_RESULT updateResult;
+
+        RelinkFootprintsResponse result;
+        result.set_success(
+                RelinkFootprints( *pcbContext(), relinkRequest.schematic_netlist(), updateResult, reporter ) );
+        result.set_error_count( updateResult.errorCount );
+        result.set_warning_count( updateResult.warningCount );
+        result.set_report( reporter.GetMessages().ToUTF8() );
+
+        return finish( result, result.success() );
+    }
+
+    return false;
 }
 
 
@@ -460,7 +580,8 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleSaveCopyOfDocument(
     if( aCtx.Request.has_options() )
         includeProject = aCtx.Request.options().include_project();
 
-    if( !pcbContext()->SavePcbCopy( boardPath.GetFullPath(), includeProject, /* aHeadless = */ true ) )
+    if( !pcbContext()->SavePcbCopy( boardPath.GetFullPath(), includeProject,
+                                    /* aHeadless = */ true, aCtx.Request.options().overwrite() ) )
     {
         ApiResponseStatus e;
         e.set_status( ApiStatusCode::AS_INTERNAL_ERROR );
@@ -604,7 +725,7 @@ HANDLER_RESULT<GetItemsResponse> API_HANDLER_PCB::handleGetItems( const HANDLER_
     for( const BOARD_ITEM* item : items )
     {
         google::protobuf::Any itemBuf;
-        item->Serialize( itemBuf );
+        SerializeApiItem( *item, itemBuf, aCtx.ActiveCapabilities );
         response.mutable_items()->Add( std::move( itemBuf ) );
     }
 
@@ -1052,6 +1173,25 @@ HANDLER_RESULT<BoardDesignRulesResponse> API_HANDLER_PCB::handleGetBoardDesignRu
         pair->mutable_via_gap()->set_value_nm( bds.m_DiffPairDimensionsList[ii].m_ViaGap );
     }
 
+    for( const VIA_STACK_PRESET& preset : bds.m_ViaStackPresets )
+    {
+        kiapi::board::PresetViaStack* stack = sizes->add_via_stacks();
+
+        stack->set_name( preset.m_Name.ToUTF8() );
+        stack->set_start_layer( ToProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>(
+                preset.m_StartLayer ) );
+        stack->set_end_layer( ToProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>(
+                preset.m_EndLayer ) );
+        stack->set_style( ToProtoEnum<VIA_STACK_STYLE, kiapi::board::types::ViaStackStyle>(
+                preset.m_Staggered ? VIA_STACK_STYLE::STAGGERED : VIA_STACK_STYLE::STACKED ) );
+        stack->mutable_via_size()->set_value_nm( preset.m_ViaSize );
+        stack->mutable_via_drill()->set_value_nm( preset.m_ViaDrill );
+        stack->set_use_netclass( preset.m_UseNetclass );
+        stack->set_filled( preset.m_Filled );
+        stack->set_capped( preset.m_Capped );
+        stack->mutable_pitch()->set_value_nm( preset.m_Pitch );
+    }
+
     kiapi::board::SolderMaskPasteDefaults* maskPaste = rules->mutable_solder_mask_paste();
 
     maskPaste->mutable_mask_expansion()->set_value_nm( bds.m_SolderMaskExpansion );
@@ -1206,6 +1346,30 @@ HANDLER_RESULT<BoardDesignRulesResponse> API_HANDLER_PCB::handleSetBoardDesignRu
                     static_cast<int>( pair.gap().value_nm() ),
                     static_cast<int>( pair.via_gap().value_nm() ) );
         }
+
+        newSettings.m_ViaStackPresets.clear();
+
+        for( const kiapi::board::PresetViaStack& stack : rules.predefined_sizes().via_stacks() )
+        {
+            VIA_STACK_PRESET preset;
+
+            preset.m_Name = wxString::FromUTF8( stack.name() );
+            preset.m_StartLayer = FromProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>(
+                    stack.start_layer() );
+            preset.m_EndLayer = FromProtoEnum<PCB_LAYER_ID, kiapi::board::types::BoardLayer>(
+                    stack.end_layer() );
+            preset.m_Staggered =
+                    FromProtoEnum<VIA_STACK_STYLE, kiapi::board::types::ViaStackStyle>(
+                            stack.style() ) == VIA_STACK_STYLE::STAGGERED;
+            preset.m_ViaSize = static_cast<int>( stack.via_size().value_nm() );
+            preset.m_ViaDrill = static_cast<int>( stack.via_drill().value_nm() );
+            preset.m_UseNetclass = stack.use_netclass();
+            preset.m_Filled = stack.has_filled() ? stack.filled() : true;
+            preset.m_Capped = stack.capped();
+            preset.m_Pitch = static_cast<int>( stack.pitch().value_nm() );
+
+            newSettings.m_ViaStackPresets.push_back( preset );
+        }
     }
 
     if( rules.has_solder_mask_paste() )
@@ -1321,7 +1485,8 @@ HANDLER_RESULT<BoardDesignRulesResponse> API_HANDLER_PCB::handleSetBoardDesignRu
 
     bumpRevision();
 
-    HANDLER_CONTEXT<GetBoardDesignRules> getCtx = { aCtx.ClientName, GetBoardDesignRules() };
+    HANDLER_CONTEXT<GetBoardDesignRules> getCtx = { aCtx.ClientName, GetBoardDesignRules(),
+                                                    aCtx.ActiveCapabilities };
     *getCtx.Request.mutable_board() = aCtx.Request.board();
 
     publishProjectChanged( kiapi::common::events::PCK_SETTINGS, aCtx.ClientName );
@@ -1512,7 +1677,8 @@ HANDLER_RESULT<CustomRulesResponse> API_HANDLER_PCB::handleSetCustomDesignRules(
     file.Close();
     bumpRevision();
 
-    HANDLER_CONTEXT<GetCustomDesignRules> getCtx = { aCtx.ClientName, GetCustomDesignRules() };
+    HANDLER_CONTEXT<GetCustomDesignRules> getCtx = { aCtx.ClientName, GetCustomDesignRules(),
+                                                     aCtx.ActiveCapabilities };
     *getCtx.Request.mutable_board() = aCtx.Request.board();
     publishProjectChanged( kiapi::common::events::PCK_SETTINGS, aCtx.ClientName );
 
@@ -2090,7 +2256,13 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleRefillZones( const HANDLER_CONTEXT<
         {
             // Headless sessions have no event loop to defer to; fill synchronously through the
             // same tool the CLI jobs use.
-            mgr->GetTool<ZONE_FILLER_TOOL>()->FillAllZones( nullptr, nullptr, true );
+            if( !mgr->GetTool<ZONE_FILLER_TOOL>()->FillAllZones( nullptr, nullptr, true ) )
+            {
+                ApiResponseStatus e;
+                e.set_status( ApiStatusCode::AS_UNKNOWN );
+                e.set_error_message( "zone fill failed" );
+                return tl::unexpected( e );
+            }
         }
     }
     else
@@ -2125,6 +2297,94 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleRefillZones( const HANDLER_CONTEXT<
 }
 
 
+HANDLER_RESULT<ForwardAnnotationResponse> API_HANDLER_PCB::handleUpdateBoardFromSchematic(
+        const HANDLER_CONTEXT<UpdateBoardFromSchematic>& aCtx )
+{
+    if( HANDLER_RESULT<bool> documentValidation = validateDocument( aCtx.Request.board() ); !documentValidation )
+        return tl::unexpected( documentValidation.error() );
+
+    if( std::optional<ApiResponseStatus> busy = checkForBusy() )
+        return tl::unexpected( *busy );
+
+    if( !m_commits.empty() )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BUSY );
+        e.set_error_message( "annotation cannot run while a commit is open" );
+        return tl::unexpected( e );
+    }
+
+    GenerateNetlistRequest netlistRequest;
+    *netlistRequest.mutable_document() = aCtx.Request.schematic();
+
+    // TODO(JE) factor this out if we need more commands in the future
+
+    ApiRequest envelope;
+    envelope.mutable_message()->PackFrom( netlistRequest );
+
+    std::string reply;
+
+    if( !processApiRequest( KIWAY::FACE_SCH, envelope.SerializeAsString(), reply ) )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_NOT_READY );
+        e.set_error_message( "the schematic is not open" );
+        return tl::unexpected( e );
+    }
+
+    ApiResponse remoteResponse;
+
+    if( !remoteResponse.ParseFromString( reply ) )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_INTERNAL_ERROR );
+        e.set_error_message( "the schematic netlist reply could not be read" );
+        return tl::unexpected( e );
+    }
+
+    if( remoteResponse.status().status() != kiapi::common::AS_OK )
+    {
+        ApiResponseStatus e;
+        e.set_status( remoteResponse.status().status() == kiapi::common::AS_UNHANDLED
+                              ? kiapi::common::AS_BAD_REQUEST
+                              : remoteResponse.status().status() );
+        e.set_error_message( remoteResponse.status().error_message() );
+        return tl::unexpected( e );
+    }
+
+    GenerateNetlistResponse netlistResult;
+
+    if( !remoteResponse.message().UnpackTo( &netlistResult ) )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_INTERNAL_ERROR );
+        e.set_error_message( "the schematic netlist reply has an unexpected type" );
+        return tl::unexpected( e );
+    }
+
+    if( !netlistResult.success() )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+        e.set_error_message( netlistResult.report() );
+        return tl::unexpected( e );
+    }
+
+    WX_STRING_REPORTER reporter;
+    ANNOTATION_RESULT  result;
+
+    ApplySchematicNetlist( *pcbContext(), netlistResult.netlist(), aCtx.Request.settings(), result, reporter );
+
+    ForwardAnnotationResponse response;
+    response.set_error_count( result.errorCount );
+    response.set_warning_count( result.warningCount );
+    response.set_new_footprint_count( result.newFootprintCount );
+    response.set_report( reporter.GetMessages().ToUTF8() );
+
+    return response;
+}
+
+
 HANDLER_RESULT<ImportNetlistResponse> API_HANDLER_PCB::handleImportNetlist( const HANDLER_CONTEXT<ImportNetlist>& aCtx )
 {
     HANDLER_RESULT<bool> documentValidation = validateDocument( aCtx.Request.board() );
@@ -2149,11 +2409,19 @@ HANDLER_RESULT<ImportNetlistResponse> API_HANDLER_PCB::handleImportNetlist( cons
     PCB_CONTEXT*       ctx = pcbContext();
     WX_STRING_REPORTER reporter;
 
-    const bool lookupByTimestamp = aCtx.Request.match_mode() != NetlistMatchMode::NMM_REFERENCE;
+    ForwardAnnotationSettings settings;
+    settings.set_match_mode( aCtx.Request.match_mode() == NetlistMatchMode::NMM_REFERENCE
+                                     ? AnnotationMatchMode::AMM_REFERENCE
+                                     : AnnotationMatchMode::AMM_UUID );
+    settings.set_dry_run( aCtx.Request.dry_run() );
+    settings.set_delete_extra_footprints( aCtx.Request.delete_extra_footprints() );
+    settings.set_update_footprints( aCtx.Request.update_footprints() );
+    settings.set_transfer_groups( aCtx.Request.transfer_groups() );
+    settings.set_override_locks( aCtx.Request.override_locks() );
+    settings.set_update_fields( !aCtx.Request.has_update_fields() || aCtx.Request.update_fields() );
+    settings.set_remove_extra_fields( aCtx.Request.remove_extra_fields() );
 
     NETLIST netlist;
-    netlist.SetFindByTimeStamp( lookupByTimestamp );
-    netlist.SetReplaceFootprints( aCtx.Request.update_footprints() );
 
     if( !ctx->ReadNetlistFromFile( netlistPath.GetFullPath(), netlist, reporter ) )
     {
@@ -2165,32 +2433,15 @@ HANDLER_RESULT<ImportNetlistResponse> API_HANDLER_PCB::handleImportNetlist( cons
         return tl::unexpected( e );
     }
 
-    std::unique_ptr<BOARD_NETLIST_UPDATER> updater = ctx->MakeNetlistUpdater();
-
-    updater->SetReporter( &reporter );
-    updater->SetIsDryRun( aCtx.Request.dry_run() );
-    updater->SetWillDrag( false );
-    updater->SetLookupByTimestamp( lookupByTimestamp );
-    updater->SetDeleteUnusedFootprints( aCtx.Request.delete_extra_footprints() );
-    updater->SetReplaceFootprints( aCtx.Request.update_footprints() );
-    updater->SetTransferGroups( aCtx.Request.transfer_groups() );
-    updater->SetOverrideLocks( aCtx.Request.override_locks() );
-    updater->SetUpdateFields( !aCtx.Request.has_update_fields() || aCtx.Request.update_fields() );
-    updater->SetRemoveExtraFields( aCtx.Request.remove_extra_fields() );
-
-    const bool success = updater->UpdateNetlist( netlist );
-
-    if( !aCtx.Request.dry_run() && success )
-    {
-        ctx->OnNetlistChanged( *updater );
+    ANNOTATION_RESULT result;
+    if( ApplyNetlist( *ctx, netlist, settings, result, reporter ) && !settings.dry_run() )
         publishDocumentChanged( aCtx.ClientName, _( "Update Netlist" ) );
-    }
 
     ImportNetlistResponse response;
     response.set_report( reporter.GetMessages().ToUTF8() );
-    response.set_error_count( updater->GetErrorCount() );
-    response.set_warning_count( updater->GetWarningCount() );
-    response.set_new_footprint_count( updater->GetNewFootprintCount() );
+    response.set_error_count( result.errorCount );
+    response.set_warning_count( result.warningCount );
+    response.set_new_footprint_count( result.newFootprintCount );
     return response;
 }
 
@@ -2332,6 +2583,7 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleSetBoardPlotSettings( const HANDLER
     plotOpts.SetBlackAndWhite( settings.black_and_white() );
     plotOpts.SetNegative( settings.negative() );
     plotOpts.SetScale( settings.scale() );
+    plotOpts.SetAutoScale( !settings.scale() );
 
     plotOpts.SetSketchPadsOnFabLayers( settings.sketch_pads_on_fab_layers() );
     plotOpts.SetHideDNPFPsOnFabLayers( settings.hide_dnp_footprints_on_fab_layers() );
@@ -2644,10 +2896,10 @@ HANDLER_RESULT<DrcResultsResponse> API_HANDLER_PCB::runDrc( const RunBoardJobDrc
     drcEngine->SetDrawingSheet( drawingSheet.get() );
     if( aProgress )
     {
-        // The engine advances one phase per test provider; without this the reported percentage
+        // The engine advances one phase per provider; without this the reported percentage
         // saturates at the first phase boundary.
         aProgress->SetNumPhases(
-                static_cast<int>( DRC_TEST_PROVIDER_REGISTRY::Instance().GetTestProviders().size() ) + 1 );
+                static_cast<int>( DRC_PROVIDER_REGISTRY::Instance().GetTestProviders().size() ) + 1 );
     }
 
     drcEngine->SetProgressReporter( aProgress );
@@ -2665,7 +2917,7 @@ HANDLER_RESULT<DrcResultsResponse> API_HANDLER_PCB::runDrc( const RunBoardJobDrc
 
     brd->RecordDRCExclusions();
     brd->DeleteMARKERs( true, true );
-    drcEngine->RunTests( EDA_UNITS::MM, aRequest.report_all_track_errors(), checkParity );
+    drcEngine->RunTests( EDA_UNITS::MM, aRequest.report_all_track_errors(), checkParity, &commit );
     drcEngine->ClearViolationHandler();
     drcEngine->SetDrawingSheet( nullptr );
     drcEngine->SetSchematicNetlist( nullptr );
@@ -4083,9 +4335,29 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleSetCurrentVariant( const HANDLER_CO
     wxString varName = aCtx.Request.has_name() ? wxString::FromUTF8( aCtx.Request.name() ) : wxString();
 
     if( frame() )
+    {
         frame()->SetCurrentVariant( varName );
+    }
     else
+    {
+        const wxString              previousVariant = board->GetCurrentVariant();
+        std::shared_ptr<DRC_ENGINE> drcEngine = board->GetDesignSettings().m_DRCEngine;
+
         board->SetCurrentVariant( varName );
+
+        // Rules expand ${VARIANT} and ${VARIANT_DESC} at compile time
+        if( drcEngine && board->GetCurrentVariant() != previousVariant )
+        {
+            try
+            {
+                drcEngine->InitEngine( board->GetDesignRulesPath() );
+            }
+            catch( const PARSE_ERROR& )
+            {
+                // Reported when DRC runs, as for a board loaded with broken rules
+            }
+        }
+    }
 
     bumpRevision();
     publishProjectChanged( kiapi::common::events::PCK_VARIANTS, aCtx.ClientName );
@@ -5240,7 +5512,7 @@ API_HANDLER_PCB::handlePlaceFootprintFromLibrary( const HANDLER_CONTEXT<PlaceFoo
 
     PlaceFromLibraryResponse response;
     response.mutable_header()->CopyFrom( aCtx.Request.header() );
-    placed->Serialize( *response.mutable_item() );
+    SerializeApiItem( *placed, *response.mutable_item(), aCtx.ActiveCapabilities );
 
     return response;
 }

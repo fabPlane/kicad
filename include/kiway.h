@@ -162,15 +162,16 @@ struct KIFACE
     {
         enum class KIND
         {
-            FILE_KIND,    ///< Open the file at #path.
-            LIBID_KIND,   ///< Open the library element named by #libId
-            PROJECT_KIND, ///< Serve the project at #path (library access); since 11.0
-            CREATE_KIND,  ///< Create a new document at #path and open it (in memory, not persisted)
+            FILE_KIND,         ///< Open the file at #path.
+            LIBID_KIND,        ///< Open the library element named by #libId
+            PROJECT_KIND,      ///< Serve the project at #path (library access); since 11.0
+            CREATE_KIND,       ///< Create a new document at #path and open it (in memory, not persisted)
+            CREATE_LIBID_KIND, ///< Create a new library element named by #libId and open it (in memory, not persisted)
         };
 
         KIND     kind = KIND::FILE_KIND;
-        wxString path;               ///< File path (KIND::FILE_KIND) or project path (KIND::LIBID_KIND).
-        LIB_ID   libId;              ///< Library identifier; valid when kind == KIND::LIBID_KIND.
+        wxString path;               ///< File path (FILE_KIND/CREATE_KIND) or project path (LIBID/CREATE_LIBID_KIND).
+        LIB_ID   libId;              ///< Library identifier; valid when kind is LIBID_KIND or CREATE_LIBID_KIND.
     };
 
     // The order of functions establishes the vtable sequence, do not change the
@@ -291,8 +292,9 @@ struct KIFACE
      * Close the document identified by \p aSpec.
      *
      * KIND::FILE_KIND and KIND::CREATE_KIND address the KIFACE's file-backed document
-     * (board or schematic); KIND::LIBID_KIND addresses a library item (footprint or
-     * symbol). For LIBID_KIND an invalid libId closes whichever library item is open,
+     * (board or schematic); KIND::LIBID_KIND and KIND::CREATE_LIBID_KIND address a
+     * library item (footprint or symbol), with #path naming the project whose library
+     * tables apply. For LIBID_KIND an invalid libId closes whichever library item is open,
      * otherwise it must match the open library item; for the file kinds, an empty path
      * means "whatever document is open".  KIND::PROJECT_KIND releases the project.
      */
@@ -323,6 +325,11 @@ struct KIFACE
      * Returns true if a load was started.
      */
     virtual bool LoadAllLibraries() { return false; }
+
+    virtual bool HandleApiRequest( const std::string& aRequest, std::string& aResponse )
+    {
+        return false;
+    }
 };
 
 
@@ -401,6 +408,14 @@ public:
      *         failed.  A load failure is reported once through wxLog; this never throws.
      */
     virtual KIFACE* KiFACE( FACE_T aFaceId, bool doLoad = true );
+
+    /**
+     * Under the project manager the libraries of a face load once an editor that uses them is open, since they
+     * stay in memory for as long as the process lives.  Call from the main thread only.
+     *
+     * @return true when the kiface of aFace should preload its libraries now.
+     */
+    bool IsLibraryPreloadWanted( FACE_T aFace );
 
     /**
      * Return the #KIWAY_PLAYER* given a FRAME_T.
@@ -531,6 +546,9 @@ public:
     bool ProcessApiCloseDocument( KIWAY::FACE_T aFace, const KIFACE::DOCUMENT_SPEC& aSpec,
                                   KICAD_API_SERVER* aServer,
                                   wxString* aError = nullptr );
+
+    bool ProcessApiRequest( KIWAY::FACE_T aFace, const std::string& aRequest,
+                            std::string& aResponse );
     bool ProcessJobConfigDialog( KIWAY::FACE_T aFace, JOB* aJob, wxWindow* aWindow );
 
     bool ProcessApiOpenDocument( KIWAY::FACE_T aFace, const KIFACE::DOCUMENT_SPEC& aSpec,
@@ -588,6 +606,8 @@ private:
      * @return the KIFACE, or nullptr if OnKifaceStart() failed or threw
      */
     KIFACE* startKiface( FACE_T aFaceId, KIFACE* aKiface );
+    /// True when an editor or viewer that uses the libraries of aFace is open
+    bool hasLibraryPlayer( FACE_T aFace );
 
     static std::array<KIFACE*,KIWAY_FACE_COUNT>  m_kiface;
     static std::array<int,KIWAY_FACE_COUNT>      m_kiface_version;

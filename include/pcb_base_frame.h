@@ -100,6 +100,9 @@ public:
      */
     EDA_3D_VIEWER_FRAME* GetOur3DViewerFrame();
 
+    /// Stop background readers before replacing the footprint shared with the 3D view.
+    virtual void Stop3DViewLoad();
+
     /**
      * Update the 3D view, if the viewer is opened by this frame.
      *
@@ -209,6 +212,12 @@ public:
         wxFAIL_MSG( wxT( "Attempted to reload a footprint for PCB_BASE_FRAME that does not "
                          "override!" ) );
     }
+
+    /// True while the edited content must stay as it is, such as a released part nobody is revising
+    virtual bool IsContentReadOnly() const { return false; }
+
+    /// Tell the user why an edit to read-only content was just undone
+    virtual void ShowReadOnlyRefusal() {}
 
     /**
      * Set the #m_pcb member in such as way as to ensure deleting any previous #BOARD.
@@ -411,6 +420,9 @@ protected:
     virtual void unitsChangeRefresh() override;
 
     void rebuildConnectivity();
+
+    /// Stop background 3D loads before deleting the footprints they may still be reading.
+    void deleteAllFootprints();
 
     /**
      * Create or removes a watcher on the specified footprint.

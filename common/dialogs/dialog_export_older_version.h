@@ -81,8 +81,10 @@ void RunExportForOlderVersion( EDA_BASE_FRAME* aFrame, const DOWNGRADE_EXPORT_RU
 class DIALOG_EXPORT_OLDER_VERSION : public DIALOG_EXPORT_OLDER_VERSION_BASE
 {
 public:
-    DIALOG_EXPORT_OLDER_VERSION( wxWindow* aParent, const wxArrayString& aTargets, const wxArrayString& aVariants,
-                                 const wxString& aDefaultPath );
+    DIALOG_EXPORT_OLDER_VERSION( wxWindow* aParent, const wxArrayString& aTargets, const wxArrayString& aVariants );
+
+    bool TransferDataToWindow() override;
+    bool TransferDataFromWindow() override;
 
     wxString GetTarget() const;
 
@@ -95,6 +97,4 @@ public:
 
 private:
     void updateVariantChoice();
-
-    bool TransferDataFromWindow() override;
 };

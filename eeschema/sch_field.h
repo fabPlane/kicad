@@ -159,6 +159,8 @@ public:
 
     wxString GetShownText( RESOLUTION_CONTEXT aContextx, int aDepth = 0 ) const override;
 
+    wxString ResolveUri( const wxString& aUri ) const;
+
     /**
      * Return the text of a field.
      *
@@ -358,6 +360,12 @@ protected:
                                const wxString& aVariantName = wxEmptyString ) const;
 
 private:
+    /**
+     * Return true if the given text axis, after text mirroring and the parent transform, points
+     * against the direction it is drawn in.
+     */
+    bool isAxisFlipped( const VECTOR2I& aAxis ) const;
+
     FIELD_T  m_id;               ///< Field id, @see enum FIELD_T
     int      m_ordinal;          ///< Sort order for non-mandatory fields
     wxString m_name;

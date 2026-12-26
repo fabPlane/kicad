@@ -40,6 +40,7 @@ enum SYMBOL_PROPS_RETVALUE
     SYMBOL_PROPS_WANT_EXCHANGE_SYMBOL,
     SYMBOL_PROPS_WANT_SET_VARIANT_SYMBOL,
     SYMBOL_PROPS_WANT_CLEAR_VARIANT_SYMBOL,
+    SYMBOL_PROPS_WANT_ASSIGN_PART,
     SYMBOL_PROPS_EDIT_OK,
     SYMBOL_PROPS_EDIT_SCHEMATIC_SYMBOL,
     SYMBOL_PROPS_EDIT_LIBRARY_SYMBOL
@@ -92,6 +93,7 @@ private:
 
     void OnEditSymbol( wxCommandEvent&  ) override;
     void OnEditLibrarySymbol( wxCommandEvent&  ) override;
+    void OnAssignPart( wxCommandEvent& ) override;
     void OnUpdateSymbol( wxCommandEvent&  ) override;
     void OnExchangeSymbol( wxCommandEvent&  ) override;
     void OnClearVariantSymbol( wxCommandEvent& ) override;
@@ -120,6 +122,11 @@ private:
     PANEL_EMBEDDED_FILES*       m_embeddedFiles;
     PANEL_SYMBOL_PIN_MAP*       m_pinMapPanel;
     bool                        m_forcePinMapPage = false;
+
+    // Library part pin display flags at open, so OK writes only the dialog's own changes
+    bool m_openShowPinNumbers = false;
+    bool m_openShowPinNames = false;
+    bool m_openLocalPower = false;
 };
 
 #endif // DIALOG_SYMBOL_PROPERTIES_H

@@ -22,10 +22,12 @@
 #include <api/api_job_registry.h>
 #include <api/api_jobs.h>
 #include <api/api_enums.h>
+#include <api/api_sch_annotation.h>
 #include <api/api_sch_utils.h>
 #include <api/api_utils.h>
 #include <api/api_server.h>
 #include <api/cross_probe_client.h>
+#include <api/internal/annotation.pb.h>
 #include <api/sch_context.h>
 #include <api/api_server.h>
 #include <api/sch_api_save.h>
@@ -101,6 +103,7 @@
 
 using namespace kiapi::common::commands;
 using namespace kiapi::schematic::commands;
+using namespace kiapi::internal;
 using kiapi::common::types::CommandStatus;
 using kiapi::common::types::DocumentType;
 using kiapi::common::types::ItemRequestStatus;
@@ -192,6 +195,9 @@ API_HANDLER_SCH::API_HANDLER_SCH( std::shared_ptr<SCH_CONTEXT> aContext,
     registerHandler<GetPageSettings, types::PageSettings>( &API_HANDLER_SCH::handleGetPageSettings );
     registerHandler<SetPageSettings, types::PageSettings>( &API_HANDLER_SCH::handleSetPageSettings );
     registerHandler<GetSchematicNetlist, SchematicNetlistResponse>( &API_HANDLER_SCH::handleGetSchematicNetlist );
+    registerHandler<kiapi::common::commands::UpdateSchematicFromBoard,
+                    kiapi::common::commands::BackAnnotationResponse>(
+            &API_HANDLER_SCH::handleUpdateSchematicFromBoard );
     registerHandler<CrossProbeAnnounce, CrossProbeAnnounceResponse>( &API_HANDLER_SCH::handleCrossProbeAnnounce );
     registerHandler<kiapi::schematic::tasks::StartErcTask, kiapi::common::tasks::StartTaskResponse>(
             &API_HANDLER_SCH::handleStartErcTask );
@@ -248,6 +254,236 @@ HANDLER_RESULT<types::RunJobResponse> API_HANDLER_SCH::runSchematicJob( const ty
 
     return RunApiJob( Server(), m_context->GetKiway(), KIWAY::FACE_SCH, std::move( aJob ), async,
                       aSettings.return_inline() );
+}
+
+
+bool API_HANDLER_SCH::HandleInternalApiRequest( const std::string& aRequest, std::string& aResponse )
+{
+    ApiRequest envelope;
+
+    if( !envelope.ParseFromString( aRequest ) )
+        return false;
+
+    // Only one request for now... can make this more complicated later if we need to.
+    GenerateNetlistRequest request;
+
+    if( !envelope.message().UnpackTo( &request ) )
+        return false;
+
+    ApiResponse response;
+
+    if( HANDLER_RESULT<bool> validation = validateDocument( request.document() ); !validation )
+    {
+        *response.mutable_status() = validation.error();
+        aResponse = response.SerializeAsString();
+        return true;
+    }
+
+    if( !m_commits.empty() )
+    {
+        response.mutable_status()->set_status( AS_BUSY );
+        response.mutable_status()->set_error_message( "annotation cannot run while a commit is open" );
+        aResponse = response.SerializeAsString();
+        return true;
+    }
+
+    if( std::optional<ApiResponseStatus> busy = checkForBusy() )
+    {
+        *response.mutable_status() = *busy;
+        aResponse = response.SerializeAsString();
+        return true;
+    }
+
+    WX_STRING_REPORTER reporter;
+    std::string        netlist;
+
+    GenerateNetlistResponse result;
+    result.set_success( GenerateSchematicNetlist( *schematic(), context()->GetKiway(), netlist, reporter ) );
+    result.set_netlist( netlist );
+    result.set_report( reporter.GetMessages().ToStdString() );
+
+    response.mutable_message()->PackFrom( result );
+
+    if( result.success() )
+    {
+        response.mutable_status()->set_status( AS_OK );
+    }
+    else
+    {
+        response.mutable_status()->set_status( AS_BAD_REQUEST );
+        response.mutable_status()->set_error_message( result.report() );
+    }
+
+    aResponse = response.SerializeAsString();
+    return true;
+}
+
+
+bool API_HANDLER_SCH::processApiRequest( KIWAY::FACE_T aFace, const std::string& aRequest, std::string& aResponse )
+{
+    KIWAY* kiway = context()->GetKiway();
+    return kiway && kiway->ProcessApiRequest( aFace, aRequest, aResponse );
+}
+
+
+HANDLER_RESULT<BackAnnotationResponse>
+API_HANDLER_SCH::handleUpdateSchematicFromBoard( const HANDLER_CONTEXT<UpdateSchematicFromBoard>& aCtx )
+{
+    if( HANDLER_RESULT<bool> validation = validateDocument( aCtx.Request.schematic() ); !validation )
+        return tl::unexpected( validation.error() );
+
+    if( std::optional<ApiResponseStatus> busy = checkForBusy() )
+        return tl::unexpected( *busy );
+
+    if( !m_commits.empty() )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BUSY );
+        e.set_error_message( "annotation cannot run while a commit is open" );
+        return tl::unexpected( e );
+    }
+
+    GenerateNetlistRequest netlistRequest;
+    *netlistRequest.mutable_document() = aCtx.Request.board();
+
+    ApiRequest envelope;
+    envelope.mutable_message()->PackFrom( netlistRequest );
+
+    std::string reply;
+
+    if( !processApiRequest( KIWAY::FACE_PCB, envelope.SerializeAsString(), reply ) )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_NOT_READY );
+        e.set_error_message( "the board is not open" );
+        return tl::unexpected( e );
+    }
+
+    ApiResponse remoteResponse;
+
+    if( !remoteResponse.ParseFromString( reply ) )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_INTERNAL_ERROR );
+        e.set_error_message( "the board netlist reply could not be read" );
+        return tl::unexpected( e );
+    }
+
+    if( remoteResponse.status().status() != ApiStatusCode::AS_OK )
+    {
+        ApiResponseStatus e;
+        e.set_status( remoteResponse.status().status() == ApiStatusCode::AS_UNHANDLED
+                              ? ApiStatusCode::AS_BAD_REQUEST
+                              : remoteResponse.status().status() );
+        e.set_error_message( remoteResponse.status().error_message() );
+        return tl::unexpected( e );
+    }
+
+    GenerateNetlistResponse netlistResult;
+
+    if( !remoteResponse.message().UnpackTo( &netlistResult ) )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_INTERNAL_ERROR );
+        e.set_error_message( "the board netlist reply has an unexpected type" );
+        return tl::unexpected( e );
+    }
+
+    if( !netlistResult.success() )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+        e.set_error_message( netlistResult.report() );
+        return tl::unexpected( e );
+    }
+
+    const BackAnnotationSettings& settings = aCtx.Request.settings();
+
+    API_ANNOTATION_REPORTER reporter;
+    ANNOTATION_RESULT       result;
+
+    if( !ApplyBoardNetlistToSchematic( context(), frame(), netlistResult.netlist(), settings, result, reporter ) )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+        e.set_error_message( reporter.GetMessages().ToUTF8() );
+        return tl::unexpected( e );
+    }
+
+    uint32_t    relinkErrors = 0;
+    uint32_t    relinkWarnings = 0;
+    std::string relinkReport;
+
+    if( settings.reference_mode() ==  BackAnnotationReferenceMode::BARM_RELINK_FOOTPRINTS && !settings.dry_run() )
+    {
+        std::string schematicNetlist;
+
+        if( GenerateSchematicNetlist( *schematic(), context()->GetKiway(), schematicNetlist, reporter ) )
+        {
+            RelinkFootprintsRequest relinkRequest;
+            *relinkRequest.mutable_board() = aCtx.Request.board();
+            relinkRequest.set_schematic_netlist( schematicNetlist );
+
+            ApiRequest relinkEnvelope;
+            relinkEnvelope.mutable_message()->PackFrom( relinkRequest );
+
+            std::string relinkReply;
+
+            if( processApiRequest( KIWAY::FACE_PCB, relinkEnvelope.SerializeAsString(), relinkReply ) )
+            {
+                ApiResponse              relinkResponse;
+                RelinkFootprintsResponse relinkResult;
+
+                if( !relinkResponse.ParseFromString( relinkReply ) )
+                {
+                    ++relinkErrors;
+                    relinkReport = "the footprint relink reply could not be read";
+                }
+                else if( relinkResponse.status().status() != ApiStatusCode::AS_OK )
+                {
+                    ++relinkErrors;
+                    relinkReport = relinkResponse.status().error_message();
+                }
+                else if( !relinkResponse.message().UnpackTo( &relinkResult ) )
+                {
+                    ++relinkErrors;
+                    relinkReport = "the footprint relink reply has an unexpected type";
+                }
+                else
+                {
+                    relinkErrors = relinkResult.error_count();
+                    relinkWarnings = relinkResult.warning_count();
+                    relinkReport = relinkResult.report();
+
+                    if( !relinkResult.success() )
+                        ++relinkErrors;
+                }
+            }
+            else
+            {
+                ++relinkErrors;
+                relinkReport = "the board is not open for relinking";
+            }
+        }
+        else
+        {
+            ++relinkErrors;
+            relinkReport = "the schematic netlist for relinking could not be generated";
+        }
+    }
+
+    std::string report = reporter.GetMessages().ToUTF8().data();
+
+    if( !relinkReport.empty() )
+        report += "\n" + relinkReport;
+
+    BackAnnotationResponse response;
+    response.set_error_count( static_cast<uint32_t>( reporter.errorCount ) + relinkErrors );
+    response.set_warning_count( static_cast<uint32_t>( reporter.warningCount ) + relinkWarnings );
+    response.set_change_count( static_cast<uint32_t>( result.changeCount ) );
+    response.set_report( report );
+
+    return response;
 }
 
 
@@ -1795,7 +2031,8 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
         const std::string& aClientName,
         const types::ItemHeader &aHeader,
         const google::protobuf::RepeatedPtrField<google::protobuf::Any>& aItems,
-        std::function<void( ItemStatus, google::protobuf::Any )> aItemHandler )
+        std::function<void( ItemStatus, google::protobuf::Any )> aItemHandler,
+        const kiapi::common::API_CAPABILITY_SET& )
 {
     ApiResponseStatus e;
 
@@ -1831,7 +2068,21 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
     SCH_COMMIT* commit = static_cast<SCH_COMMIT*>( getCurrentCommit( aClientName ) );
     int         commitCheckpoint = commit->Checkpoint();
     bool        connectivityChanged = false;   // an in-place symbol update invalidated the net graph
+    bool        fileAssociationChanged = false;
+    bool        nonUndoableFileChange = false;
+    SCH_SHEET_LIST originalHierarchy;
+    bool           originalHierarchyBuilt = false;
+    std::vector<std::pair<SCH_SHEET*, SCH_SHEET_PATH>> clearAnnotationTargets;
     EDA_ITEM*   container = targetScreen;
+
+    // A failed request leaves nothing staged and no checkpoint behind
+    auto rejectRequest =
+            [&]( const ApiResponseStatus& aStatus )
+            {
+                commit->RevertToCheckpoint( commitCheckpoint );
+                commit->ReleaseCheckpoint();
+                return tl::unexpected( aStatus );
+            };
 
     if( containerResult->has_value() )
     {
@@ -1841,7 +2092,7 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
         {
             e.set_status( ApiStatusCode::AS_BAD_REQUEST );
             e.set_error_message( "the requested container does not exist in this document" );
-            return tl::unexpected( e );
+            return rejectRequest( e );
         }
 
         container = containerItem;
@@ -1899,7 +2150,7 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
                 }
                 else
                 {
-                    return tl::unexpected( result.error() );
+                    return rejectRequest( result.error() );
                 }
             }
         }
@@ -1914,11 +2165,9 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
 
         if( !unpacked )
         {
-            commit->RevertToCheckpoint( commitCheckpoint );
-
             e.set_status( ApiStatusCode::AS_BAD_REQUEST );
             e.set_error_message( fmt::format( "could not unpack {} from request", item->GetClass().ToStdString() ) );
-            return tl::unexpected( e );
+            return rejectRequest( e );
         }
 
         if( std::vector<wxString> removed = item->RemoveConflictingCustomProperties(); !removed.empty() )
@@ -1941,6 +2190,7 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
 
         SCH_ITEM* existingItem = nullptr;
         SCH_SHEET_PATH existingPath;
+        bool sheetFileChanged = false;
 
         existingItem = targetPath.ResolveItem( item->m_Uuid );
 
@@ -2033,22 +2283,101 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
         {
             SCH_SHEET* sheet = static_cast<SCH_SHEET*>( item.get() );
 
+            if( !aCreate )
+            {
+                SCH_SHEET* existingSheet = static_cast<SCH_SHEET*>( existingItem );
+
+                if( sheet->GetFileName().IsEmpty() && existingSheet->HasSchematicFile() )
+                {
+                    status.set_code( ItemStatusCode::ISC_INVALID_DATA );
+                    status.set_error_message( "clearing a sheet file through the API is not supported" );
+                    aItemHandler( status, anyItem );
+                    continue;
+                }
+            }
+
             if( !ValidateSheetInstance( &status, sheet, sheetProto ) )
             {
                 aItemHandler( status, anyItem );
                 continue;
             }
 
-            // A new sheet gets the screen of the file it names: an existing file is loaded (or
-            // shared, if the hierarchy already uses it) and a missing one is created on disk
-            if( aCreate && !sheet->GetScreen() )
+            if( aCreate && !sheet->GetScreen() && !sheet->GetFileName().IsEmpty() )
             {
-                if( wxString error = attachSheetFile( sheet, targetPath ); !error.IsEmpty() )
+                wxString error;
+                bool     clearAnnotation = false;
+
+                if( !::ChangeSheetFile( *schematic(), targetPath, sheet, sheet->GetFileName(),
+                                        &clearAnnotation, nullptr, nullptr,
+                                        m_frame ? frame() : nullptr, toolManager(), &error ) )
                 {
                     status.set_code( ItemStatusCode::ISC_INVALID_DATA );
-                    status.set_error_message( error.ToStdString() );
+                    status.set_error_message( error.IsEmpty() ? "could not assign sheet file"
+                                                              : error.ToStdString() );
                     aItemHandler( status, anyItem );
                     continue;
+                }
+
+                // A sheet file that does not exist yet is written now, so that the hierarchy on
+                // disk matches what GetSchematicHierarchy reports
+                if( wxString createError = createMissingSheetFile( sheet, targetPath ); !createError.IsEmpty() )
+                {
+                    status.set_code( ItemStatusCode::ISC_INVALID_DATA );
+                    status.set_error_message( createError.ToStdString() );
+                    aItemHandler( status, anyItem );
+                    continue;
+                }
+
+                fileAssociationChanged = true;
+                connectivityChanged = true;
+
+                if( clearAnnotation )
+                {
+                    if( !originalHierarchyBuilt )
+                    {
+                        originalHierarchy.BuildSheetList( &schematic()->Root(), true );
+                        originalHierarchyBuilt = true;
+                    }
+
+                    clearAnnotationTargets.emplace_back( sheet, targetPath );
+                }
+            }
+
+            if( !aCreate )
+            {
+                SCH_SHEET* existingSheet = static_cast<SCH_SHEET*>( existingItem );
+                wxString   newFilename = sheet->GetFileName();
+
+                if( !newFilename.IsEmpty() && newFilename != existingSheet->GetFileName() )
+                {
+                    wxString error;
+                    bool     undoable = true;
+                    bool     clearAnnotation = false;
+
+                    if( !originalHierarchyBuilt )
+                    {
+                        originalHierarchy.BuildSheetList( &schematic()->Root(), true );
+                        originalHierarchyBuilt = true;
+                    }
+
+                    if( !::ChangeSheetFile( *schematic(), existingPath, existingSheet, newFilename,
+                                            &clearAnnotation, &undoable, nullptr,
+                                            m_frame ? frame() : nullptr, toolManager(), &error ) )
+                    {
+                        status.set_code( ItemStatusCode::ISC_INVALID_DATA );
+                        status.set_error_message( error.IsEmpty() ? "could not change sheet file"
+                                                                  : error.ToStdString() );
+                        aItemHandler( status, anyItem );
+                        continue;
+                    }
+
+                    fileAssociationChanged = true;
+                    nonUndoableFileChange |= !undoable;
+                    connectivityChanged = true;
+                    sheetFileChanged = true;
+
+                    if( clearAnnotation )
+                        clearAnnotationTargets.emplace_back( existingSheet, existingPath );
                 }
             }
 
@@ -2081,11 +2410,9 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
 
         if( aCreate && !item )
         {
-            commit->RevertToCheckpoint( commitCheckpoint );
-
             e.set_status( ApiStatusCode::AS_BAD_REQUEST );
             e.set_error_message( "could not add the requested item to its parent container" );
-            return tl::unexpected( e );
+            return rejectRequest( e );
         }
 
         if( item->Type() == SCH_GROUP_T )
@@ -2138,7 +2465,7 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
                 SCH_SHEET* sheet = static_cast<SCH_SHEET*>( createdItem );
                 kiapi::schematic::types::SheetSymbol packed;
 
-                if( sheetProto.page_number().empty() )
+                if( sheetProto.page_number().empty() && sheet->HasSchematicFile() )
                     sheetProto.set_page_number( hierarchy.GetNextPageNumber().ToUTF8() );
 
                 if( !ApplySheetInstance( &status, sheet, sheetProto, targetPath, schematic() ) )
@@ -2187,7 +2514,11 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
                                          static_cast<SCH_SYMBOL*>( existingItem ), symbolProto, existingPath );
             }
 
-            commit->Modify( existingItem, targetScreen );
+            // A sheet file change may have attached a new screen, which SCH_SHEET::swapData()
+            // cannot restore, so do not stage an undo image for it.
+            if( existingItem->Type() != SCH_SHEET_T || !sheetFileChanged )
+                commit->Modify( existingItem, targetScreen );
+
             existingItem->SwapItemData( static_cast<SCH_ITEM*>( item.get() ) );
 
             if( existingItem->IsConnectable() )
@@ -2245,14 +2576,42 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
         aItemHandler( status, newItem );
     }
 
+    commit->ReleaseCheckpoint();
+
+    if( fileAssociationChanged )
+    {
+        schematic()->RefreshHierarchy();
+
+        if( m_frame )
+            frame()->UpdateHierarchyNavigator();
+    }
+
+    if( m_frame && connectivityChanged )
+        frame()->RecalculateConnections( commit, LOCAL_CLEANUP );
+
+    if( !clearAnnotationTargets.empty() )
+    {
+        SCH_SCREENS screensList( &schematic()->Root() );
+        screensList.ClearAnnotationOfNewSheetPaths( originalHierarchy );
+
+        for( auto& [sheet, parentPath] : clearAnnotationTargets )
+        {
+            SCH_SHEET_PATH sheetPath = parentPath;
+            sheetPath.push_back( sheet );
+
+            if( SCH_SCREEN* screen = sheet->GetScreen() )
+                screen->ClearAnnotation( &sheetPath, false );
+        }
+    }
+
+    if( nonUndoableFileChange && m_frame )
+        frame()->ClearUndoRedoList();
+
     if( !m_activeClients.contains( aClientName ) )
     {
         pushImplicitCommit( aClientName, aCreate ? _( "Created items via API" )
                                                 : _( "Modified items via API" ) );
     }
-
-    if( m_frame && connectivityChanged )
-        frame()->RecalculateConnections( nullptr, LOCAL_CLEANUP );
 
     return ItemRequestStatus::IRS_OK;
 }
@@ -3158,7 +3517,7 @@ bool sheetContainsOnlyWantedItems(
 
 std::optional<std::tuple<SCH_SHEET_PATH, SCH_ITEM*, std::vector<SCH_ITEM*>>>
 findItemsFromSyncSelection( const SCHEMATIC& aSchematic,
-                            const kiapi::common::commands::SyncSelection& aSync )
+                            const kiapi::internal::SyncSelection& aSync )
 {
     std::unordered_map<wxString, std::vector<SCH_REFERENCE>>             syncSymMap;
     std::unordered_map<wxString, std::unordered_map<wxString, SCH_PIN*>> syncPinMap;
@@ -3181,20 +3540,20 @@ findItemsFromSyncSelection( const SCHEMATIC& aSchematic,
             orderedSheets.push_back( sheetPath );
     }
 
-    const bool focusOnFirst = ( aSync.mode() == kiapi::common::commands::SSM_ITEMS_AND_NETS ) && aSync.has_focus_item();
+    const bool focusOnFirst = ( aSync.mode() == kiapi::internal::SSM_ITEMS_AND_NETS ) && aSync.has_focus_item();
 
-    for( const kiapi::common::commands::SelectionSpec& spec : aSync.items() )
+    for( const kiapi::internal::SelectionSpec& spec : aSync.items() )
     {
         switch( spec.spec_case() )
         {
-        case kiapi::common::commands::SelectionSpec::kFootprint:
+        case kiapi::internal::SelectionSpec::kFootprint:
         {
             wxString symRef = wxString::FromUTF8( spec.footprint().reference() );
             syncSymMap[symRef] = std::vector<SCH_REFERENCE>();
             break;
         }
 
-        case kiapi::common::commands::SelectionSpec::kPad:
+        case kiapi::internal::SelectionSpec::kPad:
         {
             wxString symRef = wxString::FromUTF8( spec.pad().reference() );
             wxString padNum = wxString::FromUTF8( spec.pad().number() );
@@ -3209,7 +3568,7 @@ findItemsFromSyncSelection( const SCHEMATIC& aSchematic,
 
     if( focusOnFirst )
     {
-        const kiapi::common::commands::SelectionSpec& focusSpec = aSync.focus_item();
+        const kiapi::internal::SelectionSpec& focusSpec = aSync.focus_item();
 
         if( focusSpec.has_footprint() )
             focusSymbol = wxString::FromUTF8( focusSpec.footprint().reference() );
@@ -5028,94 +5387,22 @@ API_HANDLER_SCH::handleAssignFootprints( const HANDLER_CONTEXT<AssignFootprints>
 
 //// Sheet files (Since 11.0) ////
 
-wxString API_HANDLER_SCH::attachSheetFile( SCH_SHEET* aSheet, const SCH_SHEET_PATH& aParentPath )
+wxString API_HANDLER_SCH::createMissingSheetFile( SCH_SHEET* aSheet, const SCH_SHEET_PATH& aParentPath )
 {
-    wxString fileName = aSheet->GetFileName();
+    SCH_SCREEN* screen = aSheet->GetScreen();
 
-    if( fileName.IsEmpty() )
-        return wxS( "a new sheet needs a file name (the Sheetfile field)" );
-
-    SCH_SCREEN* parentScreen = aParentPath.LastScreen();
-    wxFileName  parentFile( parentScreen ? parentScreen->GetFileName() : wxString() );
-    wxString    baseDir = parentFile.GetPath().IsEmpty() ? project().GetProjectPath() : parentFile.GetPath();
-
-    // Sheet file names are relative to the parent sheet's file, as in the sheet dialog
-    wxFileName fn( ExpandTextVars( fileName, &project(), INTERNAL ) );
-
-    if( !fn.Normalize( FN_NORMALIZE_FLAGS | wxPATH_NORM_ENV_VARS, baseDir ) )
-        return wxString::Format( wxS( "cannot resolve sheet file '%s' against '%s'" ), fileName, baseDir );
-
-    wxString absolute = fn.GetFullPath();
-    absolute.Replace( wxT( "\\" ), wxT( "/" ) );
-
-    // A file the hierarchy already uses is shared, as the dialog shares it
-    SCH_SCREEN* existing = nullptr;
-
-    if( schematic()->Root().SearchHierarchy( absolute, &existing ) && existing )
-    {
-        aSheet->SetScreen( existing );
+    if( !screen || wxFileExists( screen->GetFileName() ) )
         return wxEmptyString;
-    }
 
-    if( wxFileExists( absolute ) )
-    {
-        SCH_IO_MGR::SCH_FILE_T type = SCH_IO_MGR::GuessPluginTypeFromSchPath( absolute );
-
-        if( type == SCH_IO_MGR::SCH_FILE_UNKNOWN )
-            type = SCH_IO_MGR::SCH_KICAD;
-
-        IO_RELEASER<SCH_IO>          pi( SCH_IO_MGR::FindPlugin( type ) );
-        std::map<std::string, UTF8>  props;
-
-        props["hierarchical_sheet_load"] = "1";
-
-        // Loaded into a stand-in with the new sheet's UUID so that sub-sheet paths come out right
-        std::unique_ptr<SCH_SHEET> loaded = std::make_unique<SCH_SHEET>( schematic() );
-        const_cast<KIID&>( loaded->m_Uuid ) = aSheet->m_Uuid;
-        loaded->SetFileName( absolute );
-
-        try
-        {
-            pi->LoadSchematicFile( absolute, schematic(), loaded.get(), &props );
-        }
-        catch( const IO_ERROR& ioe )
-        {
-            return wxString::Format( wxS( "could not load sheet file '%s': %s" ), absolute, ioe.What() );
-        }
-
-        if( !loaded->GetScreen() )
-            return wxString::Format( wxS( "sheet file '%s' has no content" ), absolute );
-
-        SCH_SHEET_LIST loadedSheets( loaded.get() );
-
-        if( parentScreen && schematic()->Hierarchy().TestForRecursion( loadedSheets, parentScreen->GetFileName() ) )
-            return wxString::Format( wxS( "sheet file '%s' would create a recursive hierarchy" ), absolute );
-
-        loaded->GetScreen()->MigrateSimModels();
-        loadedSheets.AddNewSymbolInstances( aParentPath, project().GetProjectName() );
-        loadedSheets.AddNewSheetInstances( aParentPath, schematic()->Hierarchy().GetLastVirtualPageNumber() );
-
-        // The stand-in gives its screen up; the sheet takes it over (and its reference)
-        SCH_SCREEN* screen = loaded->GetScreen();
-        aSheet->SetScreen( screen );
-        loaded->SetScreen( nullptr );
-
+    // The hierarchy may already use a file that has not been saved yet; leave that one alone
+    if( screen->GetRefCount() > 1 )
         return wxEmptyString;
-    }
 
-    // A new file: an empty sheet with the parent's page settings, written now so that the
-    // hierarchy on disk matches what GetSchematicHierarchy reports
-    SCH_SCREEN* screen = new SCH_SCREEN( schematic() );
-    screen->SetFileName( absolute );
-    screen->SetContentModified();
-
-    if( parentScreen )
+    if( SCH_SCREEN* parentScreen = aParentPath.LastScreen() )
         screen->SetPageSettings( parentScreen->GetPageSettings() );
 
-    aSheet->SetScreen( screen );
-
-    if( !SCH_API_SAVE::SaveSheetToFile( aSheet, *schematic(), absolute ) )
-        return wxString::Format( wxS( "could not create sheet file '%s'" ), absolute );
+    if( !SCH_API_SAVE::SaveSheetToFile( aSheet, *schematic(), screen->GetFileName() ) )
+        return wxString::Format( wxS( "could not create sheet file '%s'" ), screen->GetFileName() );
 
     return wxEmptyString;
 }

@@ -41,6 +41,7 @@
 #include <widgets/color_swatch.h>
 #include <widgets/wx_infobar.h>
 #include <widgets/grid_bitmap_toggle.h>
+#include <widgets/std_bitmap_button.h>
 #include <dialogs/eda_view_switcher.h>
 #include <wx/bmpbuttn.h>
 #include <wx/sizer.h>
@@ -182,7 +183,7 @@ APPEARANCE_CONTROLS_3D::APPEARANCE_CONTROLS_3D( EDA_3D_VIEWER_FRAME* aParent, wx
     int screenHeight  = wxSystemSettings::GetMetric( wxSYS_SCREEN_Y );
     m_pointSize       = wxSystemSettings::GetFont( wxSYS_DEFAULT_GUI_FONT ).GetPointSize();
 
-    m_layerPanelColour = m_panelLayers->GetBackgroundColour().ChangeLightness( 110 );
+    m_layerPanelColour = KIUI::GetBackgroundColour( m_panelLayers ).ChangeLightness( 110 );
     SetBorders( true, false, false, false );
 
     m_layersOuterSizer = new wxBoxSizer( wxVERTICAL );
@@ -196,6 +197,7 @@ APPEARANCE_CONTROLS_3D::APPEARANCE_CONTROLS_3D( EDA_3D_VIEWER_FRAME* aParent, wx
     wxFont infoFont = KIUI::GetInfoFont( this );
     m_panelLayers->SetFont( infoFont );
     m_windowLayers->SetFont( infoFont );
+    m_layerSpacingLabel->SetFont( infoFont );
     m_presetsLabel->SetFont( infoFont );
     m_viewportsLabel->SetFont( infoFont );
 
@@ -253,8 +255,8 @@ APPEARANCE_CONTROLS_3D::APPEARANCE_CONTROLS_3D( EDA_3D_VIEWER_FRAME* aParent, wx
 
     m_cbLayerPresets->Bind( wxEVT_CHOICE, &APPEARANCE_CONTROLS_3D::onLayerPresetChanged, this );
 
-    m_toggleGridRenderer = new GRID_BITMAP_TOGGLE_RENDERER(
-            KiBitmapBundle( BITMAPS::visibility ), KiBitmapBundle( BITMAPS::visibility_off ) );
+    m_toggleGridRenderer = new GRID_BITMAP_TOGGLE_RENDERER( KiBitmapBundle( BITMAPS::visibility ),
+                                                            KiBitmapBundle( BITMAPS::visibility_off ) );
 
     m_btnResetLayerScale->SetBitmap( KiBitmapBundle( BITMAPS::undo ) );
     m_btnResetLayerScale->SetToolTip( _( "Reset layer spacing to the default" ) );
@@ -430,7 +432,7 @@ void APPEARANCE_CONTROLS_3D::OnDarkModeToggle()
     // overriding some virtual method or responding to some wxWidgets event so that the parent
     // doesn't have to know what it contains.  But, that's not where we are, so... :shrug:
 
-    m_layerPanelColour = m_panelLayers->GetBackgroundColour().ChangeLightness( 110 );
+    m_layerPanelColour = KIUI::GetBackgroundColour( m_panelLayers ).ChangeLightness( 110 );
 
     m_windowLayers->SetBackgroundColour( m_layerPanelColour );
 

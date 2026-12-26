@@ -43,6 +43,8 @@ PANEL_GIT_BRANCHES::PANEL_GIT_BRANCHES( wxWindow* aParent, GIT_ADVANCED_DIALOG* 
         m_dialog( aDialog ),
         m_frame( aFrame )
 {
+    m_listQuery.OnWait( m_dialog->ReadWaitHandler() );
+
     m_branchSearch->SetDescriptiveText( _( "Search branches" ) );
 
     m_branchesList->AppendColumn( _( "Branch" ), wxLIST_FORMAT_LEFT, FromDIP( 220 ) );
@@ -407,6 +409,9 @@ void PANEL_GIT_BRANCHES::onDeleteBranch()
                                              wxYES_NO | wxNO_DEFAULT | wxICON_WARNING | wxCENTER );
                 confirm.SetYesNoLabels( _( "&Delete" ), _( "Cancel" ) );
 
+                // The generic dialog ignores Escape when Yes/No carry custom labels
+                confirm.SetEscapeId( wxID_NO );
+
                 if( confirm.ShowModal() != wxID_YES || !m_dialog->SessionStillCurrent() )
                     return;
 
@@ -499,6 +504,9 @@ void PANEL_GIT_BRANCHES::onForcePush( bool aRetriedAfterTrust )
                                           outcome->branch ),
                         _( "Force Push" ), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING | wxCENTER );
                 confirm.SetYesNoLabels( _( "Force &Push" ), _( "Cancel" ) );
+
+                // The generic dialog ignores Escape when Yes/No carry custom labels
+                confirm.SetEscapeId( wxID_NO );
 
                 if( confirm.ShowModal() != wxID_YES || !m_dialog->SessionStillCurrent() )
                     return;

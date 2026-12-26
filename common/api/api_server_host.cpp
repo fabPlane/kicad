@@ -326,6 +326,58 @@ HANDLER_RESULT<Empty> API_SERVER_HOST::closeAllDocuments( const commands::CloseA
 }
 
 
+HANDLER_RESULT<commands::OpenDocumentResponse> API_SERVER_HOST::openLibraryItem(
+        types::DocumentType aType, const types::LibraryIdentifier& aLibraryId, KIFACE::DOCUMENT_SPEC::KIND aKind )
+{
+    LIB_ID libId( wxString::FromUTF8( aLibraryId.library_nickname() ), wxString::FromUTF8( aLibraryId.entry_name() ) );
+
+    if( libId.GetUniStringLibNickname().IsEmpty() || libId.GetUniStringLibItemName().IsEmpty() )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+        e.set_error_message( "library_id requires a non-empty library_nickname and entry_name" );
+        return tl::unexpected( e );
+    }
+
+    KIFACE::DOCUMENT_SPEC spec;
+    spec.kind = aKind;
+    spec.libId = libId;
+
+    if( m_openProjectPath )
+        spec.path = m_openProjectPath->GetFullPath();
+
+    wxString error;
+
+    if( !m_kiway.ProcessApiOpenDocument( faceForDocument( aType ), spec, &m_server, &error ) )
+    {
+        ApiResponseStatus e;
+        e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+        e.set_error_message( error.ToStdString() );
+        return tl::unexpected( e );
+    }
+
+    // The kiface closes any library document of the same type it had open
+    std::erase_if( m_openDocuments,
+                   [&]( const OPEN_DOCUMENT& d )
+                   {
+                       return d.type == aType;
+                   } );
+
+    OPEN_DOCUMENT doc;
+    doc.type = aType;
+    doc.libId = libId;
+    m_openDocuments.push_back( doc );
+
+    commands::OpenDocumentResponse response;
+    types::DocumentSpecifier*      docSpec = response.mutable_document();
+    docSpec->set_type( aType );
+    docSpec->mutable_lib_id()->set_library_nickname( libId.GetUniStringLibNickname() );
+    docSpec->mutable_lib_id()->set_entry_name( libId.GetUniStringLibItemName() );
+
+    return response;
+}
+
+
 HANDLER_RESULT<commands::OpenDocumentResponse> API_SERVER_HOST::openDocument(
         const commands::OpenDocument& aRequest )
 {
@@ -346,6 +398,19 @@ HANDLER_RESULT<commands::OpenDocumentResponse> API_SERVER_HOST::openDocument(
         return tl::unexpected( e );
     }
 
+    if( requestType == types::DOCTYPE_FOOTPRINT || requestType == types::DOCTYPE_SYMBOL )
+    {
+        if( !aRequest.has_library_id() )
+        {
+            ApiResponseStatus e;
+            e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+            e.set_error_message( "OpenDocument for a footprint or symbol requires library_id" );
+            return tl::unexpected( e );
+        }
+
+        return openLibraryItem( requestType, aRequest.library_id(), KIFACE::DOCUMENT_SPEC::KIND::LIBID_KIND );
+    }
+
     wxString inputPath = wxString::FromUTF8( aRequest.path() );
 
     if( inputPath.IsEmpty() )
@@ -354,56 +419,6 @@ HANDLER_RESULT<commands::OpenDocumentResponse> API_SERVER_HOST::openDocument(
         e.set_status( ApiStatusCode::AS_BAD_REQUEST );
         e.set_error_message( "OpenDocument requires a non-empty path" );
         return tl::unexpected( e );
-    }
-
-    if( requestType == types::DOCTYPE_FOOTPRINT || requestType == types::DOCTYPE_SYMBOL )
-    {
-        LIB_ID fpid;
-
-        if( fpid.Parse( inputPath ) >= 0 )
-        {
-            ApiResponseStatus e;
-            e.set_status( ApiStatusCode::AS_BAD_REQUEST );
-            e.set_error_message( wxString::Format( wxS( "Invalid LIB_ID: %s" ), inputPath ).ToStdString() );
-            return tl::unexpected( e );
-        }
-
-        KIFACE::DOCUMENT_SPEC spec;
-        spec.kind = KIFACE::DOCUMENT_SPEC::KIND::LIBID_KIND;
-        spec.libId = fpid;
-
-        if( m_openProjectPath )
-            spec.path = m_openProjectPath->GetFullPath();
-
-        wxString error;
-
-        if( !m_kiway.ProcessApiOpenDocument( faceForDocument( requestType ), spec, &m_server, &error ) )
-        {
-            ApiResponseStatus e;
-            e.set_status( ApiStatusCode::AS_BAD_REQUEST );
-            e.set_error_message( error.ToStdString() );
-            return tl::unexpected( e );
-        }
-
-        // The kiface closes any library document of the same type it had open
-        std::erase_if( m_openDocuments,
-                       [&]( const OPEN_DOCUMENT& d )
-                       {
-                           return d.type == requestType;
-                       } );
-
-        OPEN_DOCUMENT doc;
-        doc.type = requestType;
-        doc.libId = fpid;
-        m_openDocuments.push_back( doc );
-
-        commands::OpenDocumentResponse response;
-        types::DocumentSpecifier* docSpec = response.mutable_document();
-        docSpec->set_type( requestType );
-        docSpec->mutable_lib_id()->set_library_nickname( fpid.GetUniStringLibNickname() );
-        docSpec->mutable_lib_id()->set_entry_name( fpid.GetUniStringLibItemName() );
-
-        return response;
     }
 
     wxFileName projectPath( inputPath );
@@ -555,12 +570,27 @@ API_SERVER_HOST::createDocument( const commands::CreateDocument& aRequest )
 {
     types::DocumentType requestType = aRequest.type();
 
-    if( requestType != types::DOCTYPE_PCB && requestType != types::DOCTYPE_SCHEMATIC )
+    if( requestType != types::DOCTYPE_PCB && requestType != types::DOCTYPE_SCHEMATIC
+        && requestType != types::DOCTYPE_FOOTPRINT && requestType != types::DOCTYPE_SYMBOL )
     {
         ApiResponseStatus e;
         e.set_status( ApiStatusCode::AS_UNIMPLEMENTED );
-        e.set_error_message( "Only PCB and schematic documents can be created" );
+        e.set_error_message( "Only PCB, schematic, footprint, and symbol documents can be created" );
         return tl::unexpected( e );
+    }
+
+    if( requestType == types::DOCTYPE_FOOTPRINT || requestType == types::DOCTYPE_SYMBOL )
+    {
+        if( !aRequest.has_library_id() )
+        {
+            ApiResponseStatus e;
+            e.set_status( ApiStatusCode::AS_BAD_REQUEST );
+            e.set_error_message( "CreateDocument for a footprint or symbol requires library_id" );
+            return tl::unexpected( e );
+        }
+
+        return openLibraryItem( requestType, aRequest.library_id(),
+                                KIFACE::DOCUMENT_SPEC::KIND::CREATE_LIBID_KIND );
     }
 
     wxString inputPath = wxString::FromUTF8( aRequest.path() );

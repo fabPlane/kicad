@@ -69,7 +69,9 @@
 #include <nlohmann/json.hpp>
 #include <utility>
 
-BEGIN_EVENT_TABLE( DIALOG_SHIM, wxDialog )
+#include "widgets/wx_dirpickerctrl.h"
+
+BEGIN_EVENT_TABLE(DIALOG_SHIM, wxDialog)
     EVT_CHAR_HOOK( DIALOG_SHIM::OnCharHook )
     EVT_ACTIVATE( DIALOG_SHIM::OnActivate )
 END_EVENT_TABLE()
@@ -142,8 +144,11 @@ DIALOG_SHIM::DIALOG_SHIM( wxWindow* aParent, wxWindowID id, const wxString& titl
         m_isClosing( false ),
         m_qmodal_loop( nullptr ),
         m_qmodal_showing( false ),
+        m_qmodal_parent( nullptr ),
+        m_qmodal_parent_activate_bound( false ),
         m_qmodal_parent_disabler( nullptr ),
         m_parentFrame( nullptr ),
+        m_centreDirection( 0 ),
         m_userPositioned( false ),
         m_userResized( false ),
         m_handlingUndoRedo( false ),
@@ -210,6 +215,8 @@ DIALOG_SHIM::DIALOG_SHIM( wxWindow* aParent, wxWindowID id, const wxString& titl
 DIALOG_SHIM::~DIALOG_SHIM()
 {
     m_isClosing = true;
+
+    unbindParentActivate();
 
     Unbind( wxEVT_CLOSE_WINDOW, &DIALOG_SHIM::OnCloseWindow, this );
     Unbind( wxEVT_BUTTON, &DIALOG_SHIM::OnButton, this );
@@ -375,6 +382,17 @@ void DIALOG_SHIM::finishDialogSettings()
     // SetSizeHints fixes the minimal size of sizers in the dialog
     // (SetSizeHints calls Fit(), so no need to call it)
     GetSizer()->SetSizeHints( this );
+
+    // A base class Centre() ran before the derived class finished its layout
+    if( m_centreDirection )
+        DoCentre( m_centreDirection );
+}
+
+
+void DIALOG_SHIM::DoCentre( int aDir )
+{
+    m_centreDirection = aDir ? aDir : wxBOTH;
+    wxDialog::DoCentre( aDir );
 }
 
 
@@ -837,6 +855,10 @@ void DIALOG_SHIM::SaveControlState( const std::optional<wxPoint>& aPosition )
                     {
                         dlgMap[ key ] = textEntry->GetValue();
                     }
+                    else if( WX_DIRPICKERCTRL* dirPicker = dynamic_cast<WX_DIRPICKERCTRL*>( win ) )
+                    {
+                        dlgMap[ key ] = dirPicker->GetPath();
+                    }
                     else if( wxChoice* choice = dynamic_cast<wxChoice*>( win ) )
                     {
                         dlgMap[ key ] = choice->GetSelection();
@@ -1002,6 +1024,11 @@ void DIALOG_SHIM::LoadControlState()
                         {
                             if( j.is_string() )
                                 textEntry->ChangeValue( wxString::FromUTF8( j.get<std::string>().c_str() ) );
+                        }
+                        else if( WX_DIRPICKERCTRL* dirPicker = dynamic_cast<WX_DIRPICKERCTRL*>( win ) )
+                        {
+                            if( j.is_string() )
+                                dirPicker->SetPath( wxString::FromUTF8( j.get<std::string>().c_str() ) );
                         }
                         else if( wxChoice* choice = dynamic_cast<wxChoice*>( win ) )
                         {
@@ -1186,6 +1213,12 @@ void DIALOG_SHIM::OptOut( wxWindow* aWindow )
 void DIALOG_SHIM::ExcludeFromControlUndoRedo( wxWindow* aWindow )
 {
     m_noControlUndoRedo.insert( aWindow );
+}
+
+
+void DIALOG_SHIM::ResetEscapeText( wxTextCtrl* aCtrl )
+{
+    m_beforeEditValues[aCtrl] = aCtrl->GetValue();
 }
 
 
@@ -1888,6 +1921,13 @@ int DIALOG_SHIM::ShowQuasiModal()
     // quasi-modal: disable only my "optimal" parent
     m_qmodal_parent_disabler = new WINDOW_DISABLER( parent );
 
+    // When alt-tabbing away from KiCad and back, the OS may activate the disabled parent
+    // window instead of this quasi-modal dialog. Listen for that activation so we can
+    // redirect focus back to the dialog, preventing the "stuck" state where the user can
+    // see the disabled parent but can't reach the dialog to dismiss it.
+    m_qmodal_parent = parent;
+    bindParentActivate();
+
     // Apple in its infinite wisdom will raise a disabled window before even passing
     // us the event, so we have no way to stop it.  Instead, we must set an order on
     // the windows so that the quasi-modal will be pushed in front of the disabled
@@ -1905,6 +1945,9 @@ int DIALOG_SHIM::ShowQuasiModal()
     event_loop.Run();
 
     m_qmodal_showing = false;
+
+    unbindParentActivate();
+
     focusParentCanvas( true );
 
     return GetReturnCode();
@@ -1915,6 +1958,10 @@ void DIALOG_SHIM::PrepareForModalSubDialog()
 {
     if( m_qmodal_parent_disabler )
         m_qmodal_parent_disabler->SuspendForTrueModal();
+
+    // The parent is re-enabled while a true-modal child runs, so the activation redirect must
+    // stand down to avoid raising this dialog on top of that child.
+    unbindParentActivate( false );
 }
 
 
@@ -1922,6 +1969,8 @@ void DIALOG_SHIM::CleanupAfterModalSubDialog()
 {
     if( m_qmodal_parent_disabler )
         m_qmodal_parent_disabler->ResumeAfterTrueModal();
+
+    bindParentActivate();
 }
 
 
@@ -1949,6 +1998,8 @@ void DIALOG_SHIM::EndQuasiModal( int retCode )
         else
             m_qmodal_loop->ScheduleExit( 0 );
     }
+
+    unbindParentActivate();
 
     delete m_qmodal_parent_disabler;
     m_qmodal_parent_disabler = nullptr;
@@ -2024,6 +2075,44 @@ void DIALOG_SHIM::onChildSetFocus( wxFocusEvent& aEvent )
     }
 
     aEvent.Skip();
+}
+
+
+void DIALOG_SHIM::onParentActivate( wxActivateEvent& aEvent )
+{
+    // When alt-tabbing back to KiCad, the OS may activate the disabled parent window instead
+    // of the quasi-modal dialog. When that happens, raise the dialog and give it focus so the
+    // user isn't stuck staring at a disabled window with no way to reach the dialog.
+    if( aEvent.GetActive() && m_qmodal_showing && !m_isClosing )
+    {
+        Raise();
+        SetFocus();
+    }
+
+    aEvent.Skip();
+}
+
+
+void DIALOG_SHIM::bindParentActivate()
+{
+    if( m_qmodal_parent && !m_qmodal_parent_activate_bound )
+    {
+        m_qmodal_parent->Bind( wxEVT_ACTIVATE, &DIALOG_SHIM::onParentActivate, this );
+        m_qmodal_parent_activate_bound = true;
+    }
+}
+
+
+void DIALOG_SHIM::unbindParentActivate( bool aForget )
+{
+    if( m_qmodal_parent && m_qmodal_parent_activate_bound )
+    {
+        m_qmodal_parent->Unbind( wxEVT_ACTIVATE, &DIALOG_SHIM::onParentActivate, this );
+        m_qmodal_parent_activate_bound = false;
+    }
+
+    if( aForget )
+        m_qmodal_parent = nullptr;
 }
 
 

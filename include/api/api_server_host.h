@@ -120,6 +120,11 @@ private:
 
     HANDLER_RESULT<commands::OpenDocumentResponse> openDocument( const commands::OpenDocument& aRequest );
 
+    /// Open or create (per aKind) the footprint or symbol named by aLibraryId
+    HANDLER_RESULT<commands::OpenDocumentResponse> openLibraryItem( types::DocumentType aType,
+                                                                    const types::LibraryIdentifier& aLibraryId,
+                                                                    KIFACE::DOCUMENT_SPEC::KIND aKind );
+
     HANDLER_RESULT<commands::OpenDocumentResponse> createDocument( const commands::CreateDocument& aRequest );
 
     /// Whether an open board or schematic has unsaved changes (asked through the server)

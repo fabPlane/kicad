@@ -190,7 +190,12 @@ void TARGET3001_PCB_BUILDER::Build()
         bbox = m_board->ComputeBoundingBox( false );
 
     const int margin = pcbIUScale.mmToIU( 20 );
-    m_board->Move( VECTOR2I( margin - bbox.GetX(), margin - bbox.GetY() ) );
+    const VECTOR2I shift( margin - bbox.GetX(), margin - bbox.GetY() );
+    m_board->Move( shift );
+
+    // Project origin is (0,0) before the shift
+    m_board->GetDesignSettings().SetGridOrigin( shift );
+    m_board->GetDesignSettings().SetAuxOrigin( shift );
 }
 
 
@@ -854,6 +859,8 @@ void TARGET3001_PCB_BUILDER::buildPourAreas()
 
 void TARGET3001_PCB_BUILDER::buildPolygonPours()
 {
+    BOARD_DESIGN_SETTINGS& bds = m_board->GetDesignSettings();
+
     for( const ELEMENT& e : m_project.signals )
     {
         if( e.type != ELEMENT_TYPE::SIGNAL || !e.signal )
@@ -882,6 +889,18 @@ void TARGET3001_PCB_BUILDER::buildPolygonPours()
 
             // An unset stroke width falls back to the vendor default
             int width = poly.width > 0 ? poly.width : pcbIUScale.mmToIU( 0.15 );
+
+            if( poly.hatchGap > 0 )
+            {
+                zone->SetHatchThickness( width );
+                zone->SetHatchGap( poly.hatchGap );
+
+                zone->SetHatchOrientation( bds.GetDefaultZoneSettings().m_HatchOrientation );
+                zone->SetHatchSmoothingLevel( bds.GetDefaultZoneSettings().m_HatchSmoothingLevel );
+                zone->SetHatchSmoothingValue( bds.GetDefaultZoneSettings().m_HatchSmoothingValue );
+                zone->SetHatchHoleMinArea( bds.GetDefaultZoneSettings().m_HatchHoleMinArea );
+                zone->SetHatchBorderAlgorithm( bds.GetDefaultZoneSettings().m_HatchBorderAlgorithm );
+            }
 
             zone->SetMinThickness( width );
             zone->SetThermalReliefSpokeWidth( 2 * width );

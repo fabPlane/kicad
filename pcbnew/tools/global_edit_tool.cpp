@@ -54,7 +54,7 @@ GLOBAL_EDIT_TOOL::GLOBAL_EDIT_TOOL() :
 void GLOBAL_EDIT_TOOL::Reset( RESET_REASON )
 {
     // A headless API session has no frame; the tool's own manager stands in for it
-    if( frame() )
+    if( m_toolMgr->GetToolHolder() )
         m_commit = std::make_unique<BOARD_COMMIT>( frame() );
     else
         m_commit = std::make_unique<BOARD_COMMIT>( this );
@@ -350,6 +350,7 @@ int GLOBAL_EDIT_TOOL::ZonesManager( const TOOL_EVENT& aEvent )
     commit.Push( _( "Zone Manager" ), SKIP_CONNECTIVITY );
 
     board->BuildConnectivity();
+    board->OnRatsnestChanged();
 
     if( TOOL_MANAGER* manager = GetManager() )
         manager->PostEvent( EVENTS::ConnectivityChangedEvent );

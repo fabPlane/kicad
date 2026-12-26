@@ -69,6 +69,17 @@ KICOMMON_API bool EnsureFileDirectoryExists( wxFileName* aTargetFullFileName, co
 KICOMMON_API wxString EnsureFileExtension( const wxString& aFilename, const wxString& aExtension );
 
 /**
+ * Check whether saving to \a aSavePath replaces a file the save dialog never asked about.
+ *
+ * GTK confirms an overwrite for the name as typed, before the caller adds the extension.
+ *
+ * @param aDialogPath is the path returned by the save dialog.
+ * @param aSavePath is the path that will actually be written.
+ * @return true if the paths differ and \a aSavePath already exists.
+ */
+KICOMMON_API bool AddedExtensionOverwritesFile( const wxString& aDialogPath, const wxString& aSavePath );
+
+/**
  * Join a list of file extensions for use in a file dialog.
  * @param aExts
  * @return
@@ -193,11 +204,3 @@ KICOMMON_API wxString ExpandPathVariables( const wxString& aPath, const PROJECT*
  */
 KICOMMON_API wxString ResolveProjectPath( const wxString& aPath, const PROJECT* aProject,
                                           const std::function<bool( wxString* )>* aTextResolver = nullptr );
-
-
-/**
- * Checks if the operating system is explicitly unsupported and displays a disclaimer message box
- *
- * @return true if the operating system is unsupported
- */
-KICOMMON_API bool WarnUserIfOperatingSystemUnsupported();

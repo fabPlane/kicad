@@ -25,6 +25,8 @@
 #include <list>
 #include <memory>
 #include <optional>
+#include <set>
+#include <tuple>
 #include <math/box2.h>
 
 #include "pns_routing_settings.h"
@@ -112,7 +114,8 @@ enum DRAG_MODE
     virtual void DisplayRatline( const SHAPE_LINE_CHAIN& aRatline, NET_HANDLE aNetCode ) = 0;
     virtual void HideItem( ITEM* aItem ) = 0;
     virtual void Commit() = 0;
-    virtual bool ImportSizes( SIZES_SETTINGS& aSizes, ITEM* aStartItem, NET_HANDLE aNet, VECTOR2D aStartPosition ) = 0;
+    virtual bool ImportSizes( SIZES_SETTINGS& aSizes, ITEM* aStartItem, int aLayer, NET_HANDLE aNet,
+                              VECTOR2D aStartPosition ) = 0;
     virtual int  StackupHeight( int aFirstLayer, int aSecondLayer ) const = 0;
     virtual void EraseView() = 0;
     virtual int GetNetCode( NET_HANDLE aNet ) const = 0;
@@ -273,6 +276,16 @@ public:
     bool GetNearestRatnestAnchor( VECTOR2I& aOtherEnd, PNS_LAYER_RANGE& aOtherEndLayers,
                                   ITEM*& aOtherEndItem );
 
+    /// Walkaround margin clusters that overflowed, keyed by obstacle, layer, net and margin
+    using CLUSTER_OVERFLOW_SET = std::set<std::tuple<const ITEM*, int, NET_HANDLE, int>>;
+
+    /**
+     * Margin clusters that overflowed on root world items alone, kept for the routing session so
+     * each move does not rebuild the same oversized cluster.  Cleared at session start and
+     * whenever the world changes, since its keys are root item pointers.
+     */
+    CLUSTER_OVERFLOW_SET& ClusterOverflowCache() { return m_clusterOverflowCache; }
+
 
 private:
 
@@ -318,6 +331,8 @@ private:
 
     wxString          m_toolStatusbarName;
     wxString          m_failureReason;
+
+    CLUSTER_OVERFLOW_SET m_clusterOverflowCache;
 };
 
 }

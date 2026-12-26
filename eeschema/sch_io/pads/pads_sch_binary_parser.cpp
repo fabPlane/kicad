@@ -431,21 +431,21 @@ namespace
     }
 
 
-    SOURCE_POINT pageExtent( const std::string& aPage, const SOURCE_PROVENANCE& aSource )
+    std::optional<SOURCE_POINT> pageExtent( const std::string& aPage, const SOURCE_PROVENANCE& aSource )
     {
-        if(      aPage == "A5" ) return { 16535, 11654, aSource };
-        else if( aPage == "A4" ) return { 23386, 16535, aSource };
-        else if( aPage == "A3" ) return { 33071, 23386, aSource };
-        else if( aPage == "A2" ) return { 46772, 33071, aSource };
-        else if( aPage == "A1" ) return { 66220, 46772, aSource };
-        else if( aPage == "A0" ) return { 93622, 66220, aSource };
-        else if( aPage == "A" )  return { 22000, 17000, aSource };
-        else if( aPage == "B" )  return { 34000, 22000, aSource };
-        else if( aPage == "C" )  return { 44000, 34000, aSource };
-        else if( aPage == "D" )  return { 68000, 44000, aSource };
-        else if( aPage == "E" )  return { 88000, 68000, aSource };
+        if(      aPage == "A5" ) return SOURCE_POINT{ 16535, 11654, aSource };
+        else if( aPage == "A4" ) return SOURCE_POINT{ 23386, 16535, aSource };
+        else if( aPage == "A3" ) return SOURCE_POINT{ 33071, 23386, aSource };
+        else if( aPage == "A2" ) return SOURCE_POINT{ 46772, 33071, aSource };
+        else if( aPage == "A1" ) return SOURCE_POINT{ 66220, 46772, aSource };
+        else if( aPage == "A0" ) return SOURCE_POINT{ 93622, 66220, aSource };
+        else if( aPage == "A" )  return SOURCE_POINT{ 22000, 17000, aSource };
+        else if( aPage == "B" )  return SOURCE_POINT{ 34000, 22000, aSource };
+        else if( aPage == "C" )  return SOURCE_POINT{ 44000, 34000, aSource };
+        else if( aPage == "D" )  return SOURCE_POINT{ 68000, 44000, aSource };
+        else if( aPage == "E" )  return SOURCE_POINT{ 88000, 68000, aSource };
 
-        throwDecodeError( aSource, wxS( "invalid design page-size token" ) );
+        return std::nullopt;
     }
 
 
@@ -3873,6 +3873,7 @@ namespace
                 offpageAngle = NormalizeAngle( -offpageAngle );
 
             label.angle = offpageAngle;
+            label.textAngle = offpageAngle;
             label.symbolVariant = rawKind;
             SOURCE_PROVENANCE mirrorSource = source;
             mirrorSource.absoluteOffset += 28;
@@ -3921,6 +3922,7 @@ namespace
 
                     const DEFINITION_ID definitionId(
                             static_cast<uint32_t>( aDecode.sheetIndex * 0x100000 + 1 + definitionRecord ) );
+                    label.definition = { definitionId, decalSource };
                     auto specialPartOwnsDefinition = [&]( const wxString& aPartName )
                     {
                         return std::ranges::any_of(
@@ -4186,7 +4188,7 @@ namespace
 
                 label->presentation = std::move( presentation );
                 label->textOffset = textOffset;
-                label->angle = NormalizeAngle( aDecode.cursor.U16At( offset + 24 ) );
+                label->textAngle = NormalizeAngle( aDecode.cursor.U16At( offset + 24 ) );
                 label->properties.push_back(
                         sourceProperty( wxS( "net_name_text_offset" ),
                                         wxString::Format( wxS( "%lld,%lld" ), textOffset.x, textOffset.y ), source ) );
@@ -4851,7 +4853,7 @@ namespace
 
         SOURCE_PROVENANCE pageSource = settingsSource;
         pageSource.absoluteOffset += PAGE_FIELD_OFFSET;
-        pageSource.length = pageFieldEnd - PAGE_FIELD_OFFSET;
+        pageSource.length = pageFieldEnd - pageFieldOffset;
 
         std::string pageField( aBytes.begin() + pageFieldOffset, aBytes.begin() + pageFieldEnd );
         std::string pageDesignator;
@@ -4860,10 +4862,26 @@ namespace
             pageDesignator = pageField.substr( 4 );
         else if( pageField.starts_with( "WDITBSIZE" ) && pageField.size() > 9 )
             pageDesignator = pageField.substr( 9 );
-        else
-            throwDecodeError( pageSource, wxS( "invalid design page-size field" ) );
 
-        aModel.settings.pageSize = pageExtent( pageDesignator, pageSource );
+        // The field is the border template name, not the sheet size, so it is only a hint
+        if( std::optional<SOURCE_POINT> extent = pageExtent( pageDesignator, pageSource ) )
+        {
+            aModel.settings.pageSize = *extent;
+        }
+        else
+        {
+            aModel.settings.pageSize = *pageExtent( "B", pageSource );
+            SOURCE_PROPERTY property = sourceProperty( wxS( "border_name" ), wxString(), pageSource );
+            property.value = PADS_SCH_BINARY_PARSER::DecodeString(
+                    { aBytes.begin() + pageFieldOffset, aBytes.begin() + pageFieldEnd },
+                    DEFAULT_CODE_PAGE, pageSource, aModel.diagnostics );
+            property.disposition = PROPERTY_DISPOSITION::UNSUPPORTED;
+            aModel.settings.properties.push_back( property );
+            aModel.diagnostics.push_back( MakePropertyDiagnostic(
+                    RPT_SEVERITY_WARNING, property,
+                    wxS( "PADS border name does not give the sheet size; using size B" ) ) );
+        }
+
         aModel.settings.defaultLineWidth = static_cast<int64_t>( aCursor.U32At( settingsOffset + 12 ) ) * 2;
         aModel.settings.defaultBusWidth = static_cast<int64_t>( aCursor.U32At( settingsOffset + 16 ) ) * 2;
 

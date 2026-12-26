@@ -269,6 +269,10 @@ void SCH_IO_KICAD_SEXPR_PARSER::ParseLib( LIB_SYMBOL_MAP& aSymbolLibMap )
             // By the time we get to the first symbol, we can check the version
             checkVersion();
 
+            // Not checkpoint(), which needs the line count a library load never counts
+            if( m_progressReporter && !m_progressReporter->KeepRefreshing() )
+                THROW_IO_CANCELLED();
+
             m_unit = 1;
             m_bodyStyle = 1;
 
@@ -276,6 +280,10 @@ void SCH_IO_KICAD_SEXPR_PARSER::ParseLib( LIB_SYMBOL_MAP& aSymbolLibMap )
             {
                 LIB_SYMBOL* symbol = parseLibSymbol( aSymbolLibMap );
                 aSymbolLibMap[symbol->GetName()] = symbol;
+            }
+            catch( const IO_CANCELLED& )
+            {
+                throw;
             }
             catch( const IO_ERROR& e )
             {
@@ -1538,7 +1546,7 @@ SCH_FIELD* SCH_IO_KICAD_SEXPR_PARSER::parseProperty( std::unique_ptr<LIB_SYMBOL>
 
         while( tokenizer.HasMoreTokens() )
         {
-            wxString curr_token = UnescapeString( tokenizer.GetNextToken() );
+            wxString curr_token = UnescapeString( tokenizer.GetNextToken(), CTX_NO_SPACE );
             filters.Add( curr_token );
         }
 
@@ -2068,6 +2076,23 @@ SCH_PIN* SCH_IO_KICAD_SEXPR_PARSER::parseSymbolPin()
                 }
             };
 
+    auto parseNumberDisplay =
+            [&]( T token ) -> PIN_NUMBER_DISPLAY
+            {
+                switch( token )
+                {
+                case T_all:             return PIN_NUMBER_DISPLAY::ALL;
+                case T_first:           return PIN_NUMBER_DISPLAY::FIRST;
+                case T_first_and_icon:  return PIN_NUMBER_DISPLAY::FIRST_AND_ICON;
+                case T_first_and_count: return PIN_NUMBER_DISPLAY::FIRST_AND_COUNT;
+                case T_icon_only:       return PIN_NUMBER_DISPLAY::ICON_ONLY;
+
+                default:
+                    Expecting( "all, first, first_and_icon, first_and_count or icon_only" );
+                    return PIN_NUMBER_DISPLAY::ALL;
+                }
+            };
+
     wxCHECK_MSG( CurTok() == T_pin, nullptr,
                  wxT( "Cannot parse " ) + GetTokenString( CurTok() ) + wxT( " as a pin token." ) );
 
@@ -2118,6 +2143,16 @@ SCH_PIN* SCH_IO_KICAD_SEXPR_PARSER::parseSymbolPin()
 
         case T_length:
             pin->SetLength( parseInternalUnits( "pin length" ) );
+            NeedRIGHT();
+            break;
+
+        case T_number_display:
+            pin->SetNumberDisplay( parseNumberDisplay( NextTok() ) );
+            NeedRIGHT();
+            break;
+
+        case T_stack_icon_on_name:
+            pin->SetStackIconOnName( parseBool() );
             NeedRIGHT();
             break;
 
@@ -2231,7 +2266,8 @@ SCH_PIN* SCH_IO_KICAD_SEXPR_PARSER::parseSymbolPin()
             break;
 
         default:
-            Expecting( "at, name, number, hide, length, alternate, or custom_property" );
+            Expecting( "at, name, number, number_display, stack_icon_on_name, hide, length, alternate, "
+                       "or custom_property" );
         }
     }
 
@@ -2327,6 +2363,8 @@ SCH_SHAPE* SCH_IO_KICAD_SEXPR_PARSER::parseSymbolPolyLine()
             outline.SetPoint( outline.PointCount() - 1, outline.CPoint( 0 ) );
         }
     }
+
+    poly->NormalizeClosedPolygon();
 
     return poly.release();
 }
@@ -4019,9 +4057,10 @@ SCH_SYMBOL* SCH_IO_KICAD_SEXPR_PARSER::parseSchematicSymbol()
                                     Expecting( "dnp, exclude_from_sim, field, in_bom, in_pos_files, name, "
                                                "on_board, pin_map_override, or symbol_override" );
                                 }
-
-                                instance.m_Variants[variant.m_Name] = variant;
                             }
+
+                            if( !variant.m_Name.IsEmpty() )
+                                instance.m_Variants[variant.m_Name] = variant;
 
                             break;
                         }
@@ -4560,9 +4599,10 @@ SCH_SHEET* SCH_IO_KICAD_SEXPR_PARSER::parseSheet()
                                 default:
                                     Expecting( "dnp, exclude_from_sim, field, in_bom, in_pos_files, name, or on_board" );
                                 }
-
-                                instance.m_Variants[variant.m_Name] = variant;
                             }
+
+                            if( !variant.m_Name.IsEmpty() )
+                                instance.m_Variants[variant.m_Name] = variant;
 
                             break;
                         }
@@ -4887,6 +4927,8 @@ SCH_SHAPE* SCH_IO_KICAD_SEXPR_PARSER::parseSchPolyLine()
             outline.SetPoint( outline.PointCount() - 1, outline.CPoint( 0 ) );
         }
     }
+
+    polyline->NormalizeClosedPolygon();
 
     return polyline.release();
 }
@@ -5563,13 +5605,35 @@ void SCH_IO_KICAD_SEXPR_PARSER::parseEllipseBody( SCH_SHAPE* aShape, bool aIsArc
             NeedRIGHT();
             break;
 
+        case T_start_shape:
+        {
+            if( !aIsArc )
+                Expecting( "start_shape only valid inside ellipse_arc" );
+
+            LINE_ENDING ending;
+            parseLineEnding( ending );
+            aShape->SetStartEnding( ending );
+            break;
+        }
+
+        case T_end_shape:
+        {
+            if( !aIsArc )
+                Expecting( "end_shape only valid inside ellipse_arc" );
+
+            LINE_ENDING ending;
+            parseLineEnding( ending );
+            aShape->SetEndEnding( ending );
+            break;
+        }
+
         case T_custom_property:
             parseCustomProperty( aShape );
             break;
 
         default:
             Expecting( "center, major_radius, minor_radius, rotation_angle, start_angle, end_angle, "
-                       "stroke, fill, uuid, locked, or custom_property" );
+                       "stroke, start_shape, end_shape, fill, uuid, locked, or custom_property" );
         }
     }
 

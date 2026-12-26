@@ -28,6 +28,7 @@
 #include <wx/stdpaths.h>
 
 #include <advanced_config.h>
+#include <api/api_capabilities.h>
 #include <api/api_handler.h>
 #include <api/api_task_scheduler.h>
 #include <api/api_utils.h> // traceApi
@@ -107,6 +108,17 @@ private:
         return GetOpenDocumentsResponse();
     }
 };
+
+
+static void setResponseHeader( ApiResponse& aResponse, const std::string& aToken,
+                               const kiapi::common::API_CAPABILITY_SET& aActiveCapabilities )
+{
+    kiapi::common::ApiResponseHeader* header = aResponse.mutable_header();
+    header->set_kicad_token( aToken );
+
+    for( kiapi::common::capabilities::ApiCapability capability : aActiveCapabilities )
+        header->add_active_capabilities( capability );
+}
 
 
 wxString KICAD_API_SERVER::s_logFileName = "api.log";
@@ -711,7 +723,7 @@ std::string KICAD_API_SERVER::DispatchBytes( const std::string& aRequestBytes )
     if( !request.ParseFromString( aRequestBytes ) )
     {
         ApiResponse error;
-        error.mutable_header()->set_kicad_token( m_token );
+        setResponseHeader( error, m_token, {} );
         error.mutable_status()->set_status( ApiStatusCode::AS_BAD_REQUEST );
         error.mutable_status()->set_error_message( "request could not be parsed" );
 
@@ -724,11 +736,14 @@ std::string KICAD_API_SERVER::DispatchBytes( const std::string& aRequestBytes )
     if( ADVANCED_CFG::GetCfg().m_EnableAPILogging )
         log( "Request: " + request.Utf8DebugString() );
 
+    const kiapi::common::API_CAPABILITY_SET activeCapabilities =
+            kiapi::common::ResolveApiCapabilities( request.header() );
+
     if( !request.header().kicad_token().empty() &&
         request.header().kicad_token().compare( m_token ) != 0 )
     {
         ApiResponse error;
-        error.mutable_header()->set_kicad_token( m_token );
+        setResponseHeader( error, m_token, activeCapabilities );
         error.mutable_status()->set_status( ApiStatusCode::AS_TOKEN_MISMATCH );
         error.mutable_status()->set_error_message(
                 "the provided kicad_token did not match this KiCad instance's token" );
@@ -763,7 +778,7 @@ std::string KICAD_API_SERVER::DispatchBytes( const std::string& aRequestBytes )
             if( typeHandled && !allowedDuringTask )
             {
                 ApiResponse error;
-                error.mutable_header()->set_kicad_token( m_token );
+                setResponseHeader( error, m_token, activeCapabilities );
                 error.mutable_status()->set_status( ApiStatusCode::AS_BUSY );
                 error.mutable_status()->set_error_message(
                         "a task is running; only task status and result queries are available until it completes" );
@@ -780,7 +795,7 @@ std::string KICAD_API_SERVER::DispatchBytes( const std::string& aRequestBytes )
 
     if( result.has_value() )
     {
-        result->mutable_header()->set_kicad_token( m_token );
+        setResponseHeader( *result, m_token, activeCapabilities );
 
         if( ADVANCED_CFG::GetCfg().m_EnableAPILogging )
             log( "Response: " + result->Utf8DebugString() );
@@ -790,7 +805,7 @@ std::string KICAD_API_SERVER::DispatchBytes( const std::string& aRequestBytes )
 
     ApiResponse error;
     error.mutable_status()->CopyFrom( result.error() );
-    error.mutable_header()->set_kicad_token( m_token );
+    setResponseHeader( error, m_token, activeCapabilities );
 
     if( result.error().status() == ApiStatusCode::AS_UNHANDLED )
     {
