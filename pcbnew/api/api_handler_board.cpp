@@ -1782,7 +1782,7 @@ HANDLER_RESULT<CreateItemsResponse> API_HANDLER_BOARD::handleParseAndCreateItems
     google::protobuf::RepeatedPtrField<google::protobuf::Any> protoItems;
 
     for( BOARD_ITEM* item : items )
-        item->Serialize( *protoItems.Add() );
+        SerializeApiItem( *item, *protoItems.Add(), aCtx.ActiveCapabilities );
 
     // The parsed objects have done their job; the items are created from the messages so that
     // they go through the same validation and commit handling as CreateItems
@@ -1801,7 +1801,8 @@ HANDLER_RESULT<CreateItemsResponse> API_HANDLER_BOARD::handleParseAndCreateItems
                 itemResult.mutable_status()->CopyFrom( aStatus );
                 itemResult.mutable_item()->CopyFrom( aItem );
                 response.mutable_created_items()->Add( std::move( itemResult ) );
-            } );
+            },
+            aCtx.ActiveCapabilities );
 
     if( !result.has_value() )
         return tl::unexpected( result.error() );

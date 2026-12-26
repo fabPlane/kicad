@@ -284,7 +284,8 @@ static void applyTableEntry( LIBRARY_TABLE_ROW& aRow, const kiapi::common::types
 HANDLER_RESULT<kiapi::common::commands::LibraryTableResponse>
 API_HANDLER_LIBRARIES::handleGetLibraryTable( const HANDLER_CONTEXT<GetLibraryTable>& aCtx )
 {
-    LIBRARY_TABLE_TYPE tableType = FromProtoEnum<LIBRARY_TABLE_TYPE, LibraryType>( aCtx.Request.type() );
+    LIBRARY_TABLE_TYPE tableType =
+            FromProtoEnum<LIBRARY_TABLE_TYPE, kiapi::common::types::LibraryType>( aCtx.Request.type() );
 
     if( tableType == LIBRARY_TABLE_TYPE::UNINITIALIZED )
     {
@@ -377,7 +378,8 @@ HANDLER_RESULT<LibraryCommandStatus>
 API_HANDLER_LIBRARIES::handleAddLibraryTableEntry( const HANDLER_CONTEXT<AddLibraryTableEntry>& aCtx )
 {
     const kiapi::common::types::LibraryTableEntry& entry = aCtx.Request.entry();
-    LIBRARY_TABLE_TYPE tableType = FromProtoEnum<LIBRARY_TABLE_TYPE, LibraryType>( entry.type() );
+    LIBRARY_TABLE_TYPE tableType =
+            FromProtoEnum<LIBRARY_TABLE_TYPE, kiapi::common::types::LibraryType>( entry.type() );
 
     if( tableType == LIBRARY_TABLE_TYPE::UNINITIALIZED )
     {
@@ -458,7 +460,8 @@ HANDLER_RESULT<LibraryCommandStatus>
 API_HANDLER_LIBRARIES::handleUpdateLibraryTableEntry( const HANDLER_CONTEXT<UpdateLibraryTableEntry>& aCtx )
 {
     const kiapi::common::types::LibraryTableEntry& entry = aCtx.Request.entry();
-    LIBRARY_TABLE_TYPE tableType = FromProtoEnum<LIBRARY_TABLE_TYPE, LibraryType>( entry.type() );
+    LIBRARY_TABLE_TYPE tableType =
+            FromProtoEnum<LIBRARY_TABLE_TYPE, kiapi::common::types::LibraryType>( entry.type() );
 
     if( tableType == LIBRARY_TABLE_TYPE::UNINITIALIZED )
     {
@@ -544,7 +547,8 @@ API_HANDLER_LIBRARIES::handleUpdateLibraryTableEntry( const HANDLER_CONTEXT<Upda
 HANDLER_RESULT<LibraryCommandStatus>
 API_HANDLER_LIBRARIES::handleDeleteLibraryTableEntry( const HANDLER_CONTEXT<DeleteLibraryTableEntry>& aCtx )
 {
-    LIBRARY_TABLE_TYPE tableType = FromProtoEnum<LIBRARY_TABLE_TYPE, LibraryType>( aCtx.Request.type() );
+    LIBRARY_TABLE_TYPE tableType =
+            FromProtoEnum<LIBRARY_TABLE_TYPE, kiapi::common::types::LibraryType>( aCtx.Request.type() );
 
     if( tableType == LIBRARY_TABLE_TYPE::UNINITIALIZED )
     {
@@ -628,7 +632,8 @@ API_HANDLER_LIBRARIES::handleDeleteLibraryTableEntry( const HANDLER_CONTEXT<Dele
 HANDLER_RESULT<LibraryCommandStatus>
 API_HANDLER_LIBRARIES::handleCreateLibrary( const HANDLER_CONTEXT<CreateLibrary>& aCtx )
 {
-    LIBRARY_TABLE_TYPE tableType = FromProtoEnum<LIBRARY_TABLE_TYPE, LibraryType>( aCtx.Request.type() );
+    LIBRARY_TABLE_TYPE tableType =
+            FromProtoEnum<LIBRARY_TABLE_TYPE, kiapi::common::types::LibraryType>( aCtx.Request.type() );
 
     if( tableType == LIBRARY_TABLE_TYPE::UNINITIALIZED )
     {

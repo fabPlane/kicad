@@ -202,6 +202,14 @@ protected:
 
     EDA_ITEM* makeImage( EDA_ITEM* aItem ) const override { return aItem->Clone(); }
 
+    // Undo reinserts the image of a removed item, since the symbol frees the item itself
+    bool canRestorePreEditState( EDA_ITEM* aItem ) const override { return false; }
+
+    void swapImage( EDA_ITEM* aItem, EDA_ITEM* aImage ) const override
+    {
+        static_cast<SCH_ITEM*>( aItem )->SwapItemData( static_cast<SCH_ITEM*>( aImage ) );
+    }
+
 private:
     LIB_SYMBOL*     m_symbol;
     UNDO_REDO_SINK* m_sink;

@@ -66,7 +66,7 @@
 #include <drc/drc_engine.h>
 #include <drc/drc_item.h>
 #include <progress_reporter.h>
-#include <drc/drc_test_provider.h>
+#include <drc/drc_provider.h>
 #include <drawing_sheet/ds_proxy_view_item.h>
 #include <footprint_library_adapter.h>
 #include <kiface_ids.h>
@@ -2896,10 +2896,10 @@ HANDLER_RESULT<DrcResultsResponse> API_HANDLER_PCB::runDrc( const RunBoardJobDrc
     drcEngine->SetDrawingSheet( drawingSheet.get() );
     if( aProgress )
     {
-        // The engine advances one phase per test provider; without this the reported percentage
+        // The engine advances one phase per provider; without this the reported percentage
         // saturates at the first phase boundary.
         aProgress->SetNumPhases(
-                static_cast<int>( DRC_TEST_PROVIDER_REGISTRY::Instance().GetTestProviders().size() ) + 1 );
+                static_cast<int>( DRC_PROVIDER_REGISTRY::Instance().GetTestProviders().size() ) + 1 );
     }
 
     drcEngine->SetProgressReporter( aProgress );
@@ -2917,7 +2917,7 @@ HANDLER_RESULT<DrcResultsResponse> API_HANDLER_PCB::runDrc( const RunBoardJobDrc
 
     brd->RecordDRCExclusions();
     brd->DeleteMARKERs( true, true );
-    drcEngine->RunTests( EDA_UNITS::MM, aRequest.report_all_track_errors(), checkParity );
+    drcEngine->RunTests( EDA_UNITS::MM, aRequest.report_all_track_errors(), checkParity, &commit );
     drcEngine->ClearViolationHandler();
     drcEngine->SetDrawingSheet( nullptr );
     drcEngine->SetSchematicNetlist( nullptr );

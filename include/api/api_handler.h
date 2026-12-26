@@ -141,6 +141,11 @@ public:
     /// Same as Server(); kept under the upstream name
     KICAD_API_SERVER* apiServer() const { return m_server; }
 
+    virtual bool HandleInternalApiRequest( const std::string& aRequest, std::string& aResponse )
+    {
+        return false;
+    }
+
 protected:
     friend class KICAD_API_SERVER;
 
@@ -158,11 +163,6 @@ protected:
      * assignments) have been changed via the API.
      */
     virtual void onNetSettingsChanged() {}
-
-    virtual bool HandleInternalApiRequest( const std::string& aRequest, std::string& aResponse )
-    {
-        return false;
-    }
 
     void requestNetSettingsNotification() { m_notifyNetSettings = true; }
 

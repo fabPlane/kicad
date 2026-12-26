@@ -1372,6 +1372,13 @@ BOOST_FIXTURE_TEST_CASE( LibraryTableEntries, API_SERVER_E2E_FIXTURE )
     using namespace kiapi::common::commands;
     using namespace kiapi::common::types;
 
+    // library_commands.proto declares enums with these names as well
+    using kiapi::common::types::LibraryTableScope;
+    using kiapi::common::types::LibraryType;
+    using kiapi::common::types::LT_FOOTPRINT;
+    using kiapi::common::types::LTS_BOTH;
+    using kiapi::common::types::LTS_PROJECT;
+
     auto sendCommand = [&]( const auto& aRequest ) -> kiapi::common::ApiResponse
     {
         kiapi::common::ApiResponse reply;
@@ -1487,6 +1494,10 @@ BOOST_FIXTURE_TEST_CASE( CreateLibraryCreatesDirectory, API_SERVER_E2E_FIXTURE )
 
     using namespace kiapi::common::commands;
     using namespace kiapi::common::types;
+
+    // library_commands.proto declares enums with these names as well
+    using kiapi::common::types::LT_FOOTPRINT;
+    using kiapi::common::types::LTS_PROJECT;
 
     auto sendCommand = [&]( const auto& aRequest ) -> kiapi::common::ApiResponse
     {
