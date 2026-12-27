@@ -10,25 +10,6 @@ export HOMEBREW_NO_AUTO_UPDATE=1
 export HOMEBREW_NO_INSTALL_CLEANUP=1
 export HOMEBREW_NO_ENV_HINTS=1
 
-# Homebrew stopped building bottles for Intel Macs (Tier 3 since September 2026), so every
-# formula updated since then compiles from source there: the install went from 90 seconds on
-# 2026-12-03 to over 5 hours on 2026-12-26.  The old bottles stay downloadable, so on Intel
-# install from homebrew-core as it was when the bottles still covered this list.
-INTEL_CORE_BEFORE="${INTEL_CORE_BEFORE:-2026-12-03T00:00:00Z}"
-if [ "$(uname -m)" = x86_64 ]; then
-  export HOMEBREW_NO_INSTALL_FROM_API=1
-  core="$(brew --repository)/Library/Taps/homebrew/homebrew-core"
-  rm -rf "$core"
-  mkdir -p "$core"
-  git -C "$core" init --quiet
-  git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core
-  git -C "$core" fetch --quiet --filter=blob:none --shallow-since=2026-12-01T00:00:00Z origin main
-  commit="$(git -C "$core" rev-list -1 --before="$INTEL_CORE_BEFORE" FETCH_HEAD)"
-  [ -n "$commit" ] || { echo "no homebrew-core commit before $INTEL_CORE_BEFORE" >&2; exit 1; }
-  git -C "$core" -c advice.detachedHead=false checkout --quiet "$commit"
-  echo "homebrew-core: $commit (last before $INTEL_CORE_BEFORE)"
-fi
-
 # wxwidgets@3.2 is the versioned formula build-macos.sh was written against; fall back to
 # the unversioned one (>= 3.2 is all KiCad requires) if Homebrew has dropped it.
 brew install wxwidgets@3.2 || brew install wxwidgets
