@@ -33,7 +33,7 @@ class PROJECT;
 /**
  * Serves the library commands (library_commands.proto) for one library table type.
  *
- * The table commands (GetLibraryTables, CreateLibrary, AddLibraryTableRow, RemoveLibraryTableRow)
+ * The table commands (GetLibraryTables, CreateLibraryInTable, AddLibraryTableRow, RemoveLibraryTableRow)
  * are implemented here on top of LIBRARY_MANAGER; the item commands are implemented by the
  * per-type subclasses in pcbnew and eeschema.  Requests for another library type are answered
  * AS_UNHANDLED so that the server passes them to the handler for that type.
@@ -48,7 +48,7 @@ class API_HANDLER_LIBRARY : public API_HANDLER
 public:
     /**
      * @param aType is the library table type this handler serves
-     * @param aAdapter is the adapter for aType (may be nullptr; CreateLibrary is then refused)
+     * @param aAdapter is the adapter for aType (may be nullptr; CreateLibraryInTable is then refused)
      * @param aProject is the project whose tables are served
      */
     API_HANDLER_LIBRARY( LIBRARY_TABLE_TYPE aType, LIBRARY_MANAGER_ADAPTER* aAdapter, PROJECT* aProject );
@@ -85,8 +85,8 @@ protected:
     HANDLER_RESULT<kiapi::common::commands::GetLibraryTablesResponse> handleGetLibraryTables(
             const HANDLER_CONTEXT<kiapi::common::commands::GetLibraryTables>& aCtx );
 
-    HANDLER_RESULT<kiapi::common::commands::LibraryTableRow> handleCreateLibrary(
-            const HANDLER_CONTEXT<kiapi::common::commands::CreateLibrary>& aCtx );
+    HANDLER_RESULT<kiapi::common::commands::LibraryTableRow> handleCreateLibraryInTable(
+            const HANDLER_CONTEXT<kiapi::common::commands::CreateLibraryInTable>& aCtx );
 
     HANDLER_RESULT<kiapi::common::commands::LibraryTableRow> handleAddLibraryTableRow(
             const HANDLER_CONTEXT<kiapi::common::commands::AddLibraryTableRow>& aCtx );

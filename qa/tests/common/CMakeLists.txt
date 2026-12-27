@@ -64,6 +64,7 @@ set( QA_COMMON_SRCS
     test_wx_grid.cpp
     test_embedded_file_compress.cpp
     test_env_paths.cpp
+    test_save_dialog_extension.cpp
     test_expand_text_vars.cpp
     test_text_var_dependency.cpp
     test_drawing_sheet_reactive.cpp
@@ -112,6 +113,7 @@ set( QA_COMMON_SRCS
     test_rc_tree_model.cpp
     test_refdes_utils.cpp
     test_reset_print_to_file.cpp
+    test_scintilla_tricks.cpp
     test_scoped_temp_path.cpp
     test_wx_data_view_hyperlink_renderer.cpp
     test_grid_helper.cpp
@@ -126,6 +128,7 @@ set( QA_COMMON_SRCS
     test_template_fieldnames.cpp
     test_text_attributes.cpp
     test_tool_dispatcher.cpp
+    test_tool_dispatch_blocker.cpp
     test_tool_prime.cpp
     git/test_libgit_backend.cpp
     git/test_git_clone_handler.cpp
@@ -182,9 +185,30 @@ set( QA_COMMON_SRCS
     test_kigit_common.cpp
     test_scratch_doc.cpp
     test_kigit_orphan_registry.cpp
+    test_mdw_baseline_design.cpp
+    test_mdw_claim_text.cpp
+    test_mdw_compare_pair.cpp
+    test_mdw_event_notice.cpp
+    test_mdw_file_lock.cpp
+    test_mdw_item_locator.cpp
+    test_mdw_listed_facts.cpp
+    test_mdw_paged_read.cpp
+    test_mdw_part_link.cpp
+    test_mdw_part_actions.cpp
+    test_mdw_part_description.cpp
+    test_mdw_release_prompt.cpp
+    test_mdw_release_readiness.cpp
+    test_mdw_revision_labels.cpp
+    test_mdw_serial_worker.cpp
+    test_mdw_state_stores.cpp
+    test_mdw_run_until_stopped.cpp
+    test_workspace_item_files.cpp
+    test_workspace_detail.cpp
+    test_workspace_tree.cpp
     test_throttle.cpp
     view/test_zoom_controller.cpp
     view/test_view_null_safety.cpp
+    view/test_gal_modern_draw_order.cpp
     widgets/test_file_checklist_ctrl.cpp
 
     test_netclass.cpp
@@ -205,6 +229,8 @@ set( QA_COMMON_SRCS
 
     # Project template tests (PROJECT_TEMPLATE itself lives in the common library)
     test_project_template.cpp
+    test_project_tree_traverser.cpp
+    ${CMAKE_SOURCE_DIR}/kicad/project_tree_traverser.cpp
 
     # Project file tests
     test_import_proj_properties.cpp

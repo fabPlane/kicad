@@ -69,6 +69,7 @@ class wxEvent;
 class wxFileName;
 class EDA_ITEM;
 class EDA_DRAW_PANEL_GAL;
+class LIB_ID;
 class EDA_MSG_PANEL;
 class BASE_SCREEN;
 class PAGE_INFO;
@@ -186,6 +187,12 @@ public:
      *          this or the auto save feature will be disabled.
      */
     bool ProcessEvent( wxEvent& aEvent ) override;
+
+    /**
+     * Also record text written while menu or toolbar help is showing, so hiding the help restores
+     * it and not the text from before the help appeared.
+     */
+    void SetStatusText( const wxString& aText, int aNumber = 0 ) override;
 
     /**
      * Capture the key event before it is sent to the GUI.
@@ -484,6 +491,21 @@ public:
      * @return the filename and full path to the open file
      */
     virtual wxString GetCurrentFileName() const { return wxEmptyString; }
+
+    /**
+     * Open the file aPath as the project manager's file tree opens it on a double click.
+     *
+     * @return false when this frame has no such tree or the tree does not list files of that type.
+     */
+    virtual bool OpenProjectTreeFile( const wxString& aPath ) { return false; }
+
+    /**
+     * Open aId in the library editor aEditor, FRAME_SCH_SYMBOL_EDITOR or FRAME_FOOTPRINT_EDITOR, as the project
+     * manager opens that editor.
+     *
+     * @return false when this frame does not open library editors.
+     */
+    virtual bool OpenLibraryPart( FRAME_T aEditor, const LIB_ID& aId ) { return false; }
 
     virtual void RecreateToolbars();
 

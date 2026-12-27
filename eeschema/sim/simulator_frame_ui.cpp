@@ -384,6 +384,8 @@ public:
 
     void SetContents( const std::vector<GROUP>& aGroups )
     {
+        // Let the view cancel any pending scroll while its target row is still alive.
+        BeforeReset();
         m_groups.clear();
 
         for( const GROUP& group : aGroups )
@@ -394,7 +396,7 @@ public:
             m_groups.push_back( buildGroup( group, nullptr ) );
         }
 
-        Cleared();
+        AfterReset();
     }
 
     std::vector<NODE*> Groups() const
@@ -422,13 +424,6 @@ public:
     static NODE* ToNode( const wxDataViewItem& aItem ) { return static_cast<NODE*>( aItem.GetID() ); }
 
     // wxDataViewModel
-    unsigned int GetColumnCount() const override { return COL_COUNT; }
-
-    wxString GetColumnType( unsigned int aCol ) const override
-    {
-        return aCol == COL_NAME ? wxS( "wxDataViewIconText" ) : wxS( "string" );
-    }
-
     bool IsContainer( const wxDataViewItem& aItem ) const override
     {
         if( !aItem.IsOk() ) // the invisible root
@@ -993,8 +988,7 @@ void SIMULATOR_FRAME_UI::InitWorkbook()
 
     if( !workbookFilename.IsEmpty() )
     {
-        wxFileName filename = workbookFilename;
-        filename.SetPath( m_schematicFrame->Prj().GetProjectPath() );
+        wxFileName filename = m_simulatorFrame->GetWorkbookFullPath( workbookFilename );
 
         if( !filename.FileExists() )
         {

@@ -50,6 +50,7 @@
 #include <view/view_controls.h>
 #include <view/view.h>
 #include <sch_symbol.h>
+#include <mdw_part_field.h>
 #include <sch_no_connect.h>
 #include <sch_group.h>
 #include <sch_line.h>
@@ -67,6 +68,7 @@
 #include <libraries/legacy_symbol_library.h>
 #include <eeschema_settings.h>
 #include <dialogs/dialog_label_properties.h>
+#include <dialogs/dialog_sheet_pin_properties.h>
 #include <dialogs/dialog_text_properties.h>
 #include <dialogs/dialog_wire_bus_properties.h>
 #include <dialogs/dialog_junction_props.h>
@@ -438,6 +440,10 @@ int SCH_DRAWING_TOOLS::PlaceSymbol( const TOOL_EVENT& aEvent )
 
                 symbol = new SCH_SYMBOL( *libSymbol, &m_frame->GetCurrentSheet(), sel, cursorPos,
                                          &m_frame->Schematic() );
+
+                if( sel.PartIdentity )
+                    MdwWritePartField( *symbol, *sel.PartIdentity );
+
                 addSymbol( symbol );
                 annotate();
 
@@ -1720,7 +1726,8 @@ wxString SCH_DRAWING_TOOLS::findWireLabelDriverName( SCH_LINE* aWire )
 
 
 bool SCH_DRAWING_TOOLS::createNewLabel( const VECTOR2I& aPosition, int aType,
-                                        std::list<std::unique_ptr<SCH_LABEL_BASE>>& aLabelList )
+                                        std::list<std::unique_ptr<SCH_LABEL_BASE>>& aLabelList,
+                                        const wxString& aText )
 {
     SCHEMATIC*          schematic = getModel<SCHEMATIC>();
     SCHEMATIC_SETTINGS& settings = schematic->Settings();
@@ -1786,7 +1793,11 @@ bool SCH_DRAWING_TOOLS::createNewLabel( const VECTOR2I& aPosition, int aType,
     labelItem->SetSpinStyle( m_lastTextOrientation );
     labelItem->SetFlags( IS_NEW | IS_MOVING );
 
-    if( !netName.IsEmpty() )
+    if( !aText.IsEmpty() )
+    {
+        labelItem->SetText( aText );
+    }
+    else if( !netName.IsEmpty() )
     {
         // Auto-create from attached wire
         labelItem->SetText( netName );
@@ -1912,6 +1923,14 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
         return 0;
 
     REENTRANCY_GUARD guard( &m_inDrawingTool );
+
+    wxString labelText;
+
+    if( wxString* textPtr = aEvent.ParameterIf<wxString*>().value_or( nullptr ) )
+    {
+        labelText = *textPtr;
+        delete textPtr;
+    }
 
     bool isText        = aEvent.IsAction( &SCH_ACTIONS::placeSchematicText );
     bool isGlobalLabel = aEvent.IsAction( &SCH_ACTIONS::placeGlobalLabel );
@@ -2109,7 +2128,8 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
                 }
                 else if( isNetLabel )
                 {
-                    createNewLabel( cursorPos, LAYER_LOCLABEL, itemsToPlace );
+                    createNewLabel( cursorPos, LAYER_LOCLABEL, itemsToPlace, labelText );
+                    labelText.Clear();
                     description = _( "Add Label" );
                 }
                 else if( isGlobalLabel )
@@ -2145,6 +2165,21 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
                         {
                             item = createNewSheetPinFromLabel( sheet, cursorPos,
                                                                m_dialogSyncSheetPin->GetPlacementTemplate() );
+                        }
+                        else if( !sheet->HasSchematicFile() )
+                        {
+                            SCH_SHEET_PIN* pin = createNewSheetPin( sheet, cursorPos );
+                            DIALOG_SHEET_PIN_PROPERTIES dlg( m_frame, pin );
+
+                            if( dlg.ShowQuasiModal() != wxID_OK )
+                            {
+                                delete pin;
+                                item = nullptr;
+                            }
+                            else
+                            {
+                                item = pin;
+                            }
                         }
                         else
                         {
@@ -2242,6 +2277,9 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
 
                 if( isSheetPin && sheet )
                 {
+                    if( !sheet->HasSchematicFile() )
+                        break;
+
                     SCH_HIERLABEL* label = importHierLabel( sheet );
 
                     if( !label )
@@ -2309,10 +2347,13 @@ int SCH_DRAWING_TOOLS::TwoClickPlace( const TOOL_EVENT& aEvent )
         }
         else if( item && ( evt->IsAction( &ACTIONS::refreshPreview ) || evt->IsMotion() ) )
         {
-            item->CalcEdit( cursorPos );
-            m_view->ClearPreview();
-            m_view->AddToPreview( item->Clone() );
-            m_frame->SetMsgPanel( item );
+            // CalcEdit moves label text without its fields
+            item->SetPosition( cursorPos );
+
+            // Not placed yet, so pass a nullptr screen reference
+            item->AutoplaceFields( nullptr, AUTOPLACE_AUTO );
+
+            updatePreview();
         }
         else if( item && evt->IsAction( &ACTIONS::doDelete ) )
         {
@@ -2993,12 +3034,6 @@ int SCH_DRAWING_TOOLS::DrawSheet( const TOOL_EVENT& aEvent )
             sheet->SetBackgroundColor( cfg->m_Drawing.default_sheet_background_color );
             sizeSheet( sheet, cursorPos );
 
-            SCH_SHEET_LIST hierarchy = m_frame->Schematic().Hierarchy();
-            SCH_SHEET_PATH instance = m_frame->GetCurrentSheet();
-            instance.push_back( sheet );
-            wxString pageNumber = hierarchy.GetNextPageNumber();
-            instance.SetPageNumber( pageNumber );
-
             m_view->ClearPreview();
             m_view->AddToPreview( sheet->Clone() );
         }
@@ -3016,8 +3051,24 @@ int SCH_DRAWING_TOOLS::DrawSheet( const TOOL_EVENT& aEvent )
             {
                 m_view->ClearPreview();
 
-                if( ( isDrawSheetCopy || isDrawSheetFromDesignBlock ) && cfg->m_Drawing.auto_place_sheet_pins )
-                    AutoPlaceSheetPins( sheet, GetUnplacedSheetPinLabels( *sheet ) );
+                if( !sheet->GetFileName().IsEmpty() )
+                {
+                    SCH_SHEET_LIST hierarchy = m_frame->Schematic().Hierarchy();
+                    SCH_SHEET_PATH instance = m_frame->GetCurrentSheet();
+                    instance.push_back( sheet );
+                    instance.SetPageNumber( hierarchy.GetNextPageNumber() );
+
+                    if( ( isDrawSheetCopy || isDrawSheetFromDesignBlock ) && cfg->m_Drawing.auto_place_sheet_pins )
+                        AutoPlaceSheetPins( sheet, GetUnplacedSheetPinLabels( *sheet ) );
+                }
+                else
+                {
+                    // Fileless sheets are absent from the hierarchy, so create their placement
+                    // record explicitly to keep the variants and attributes keyed by the parent.
+                    SCH_SHEET_PATH instance = m_frame->GetCurrentSheet();
+                    instance.push_back( sheet );
+                    instance.SetPageNumber( instance.GetPageNumber() );
+                }
 
                 sheet->AutoplaceFields( m_frame->GetScreen(), AUTOPLACE_AUTO );
 
@@ -3250,6 +3301,12 @@ int SCH_DRAWING_TOOLS::SyncSheetsPins( const TOOL_EVENT& aEvent )
 
     if ( sheet )
     {
+        if( !sheet->HasSchematicFile() )
+        {
+            m_frame->ShowInfoBarMsg( _( "This sheet has no schematic file. Set a file name before syncing sheet pins." ) );
+            return 0;
+        }
+
         SCH_SHEET_PATH current = m_frame->GetCurrentSheet();
         current.push_back( sheet );
         return doSyncSheetsPins( { current } );
@@ -3270,6 +3327,12 @@ int SCH_DRAWING_TOOLS::AutoPlaceAllSheetPins( const TOOL_EVENT& aEvent )
 
     if( !sheet )
         return 0;
+
+    if( !sheet->HasSchematicFile() )
+    {
+        m_frame->ShowInfoBarMsg( _( "This sheet has no schematic file. Set a file name before placing sheet pins." ) );
+        return 0;
+    }
 
     std::vector<SCH_HIERLABEL*> labels = GetUnplacedSheetPinLabels( *sheet );
 
@@ -3317,7 +3380,10 @@ int SCH_DRAWING_TOOLS::SyncAllSheetsPins( const TOOL_EVENT& aEvent )
                     SCH_SHEET_PATH cp = aCurPath;
                     SCH_SHEET* sheet = static_cast<SCH_SHEET*>( child );
                     cp.push_back( sheet );
-                    aPaths.push_back( cp );
+
+                    if( sheet->GetScreen() )
+                        aPaths.push_back( cp );
+
                     getSheetChildren( aPaths, sheet->GetScreen(), aVisited, cp );
                 }
             };

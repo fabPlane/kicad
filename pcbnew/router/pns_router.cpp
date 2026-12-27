@@ -104,8 +104,10 @@ void ROUTER::SyncWorld()
     m_world = std::make_unique<NODE>();
     m_world->BeginBulkAdd();
     m_iface->SyncWorld( m_world.get() );
-    m_world->FinalizeBulkAdd();
+
+    // Inside the bulk add the virtual vias join the packed index instead of splitting it later
     m_world->FixupVirtualVias();
+    m_world->FinalizeBulkAdd();
 }
 
 
@@ -117,6 +119,8 @@ void ROUTER::ClearWorld()
         m_world->KillChildren();
         m_world.reset();
     }
+
+    m_clusterOverflowCache.clear();
 
     m_placer.reset();
 }
@@ -258,6 +262,7 @@ bool ROUTER::hasDiffPairMembers( const ITEM_SET& aItems ) const
 bool ROUTER::StartDragging( const VECTOR2I& aP, ITEM_SET aStartItems, int aDragMode )
 {
     m_leaderSegments.clear();
+    m_clusterOverflowCache.clear();
     SetFailureReason( wxEmptyString );
     DEBUG_DECORATOR* dbg = GetInterface()->GetDebugDecorator();
 
@@ -476,6 +481,7 @@ bool ROUTER::isStartingPointRoutable( const VECTOR2I& aWhere, ITEM* aStartItem, 
 bool ROUTER::StartRouting( const VECTOR2I& aP, ITEM* aStartItem, int aLayer, const ITEM_SET& aAuxItems )
 {
     GetRuleResolver()->ClearCaches();
+    m_clusterOverflowCache.clear();
 
     if( m_mode == PNS_MODE_SPREAD_TRACKS )
     {
@@ -982,6 +988,7 @@ void ROUTER::CommitRouting( NODE* aNode )
 
     m_iface->Commit();
     m_world->Commit( aNode );
+    m_clusterOverflowCache.clear();
 }
 
 

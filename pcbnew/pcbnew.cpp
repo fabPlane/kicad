@@ -20,6 +20,7 @@
  */
 
 #include <pgm_base.h>
+#include <libraries/library_preload_gate.h>
 #include <eda_pattern_match.h>
 #include <background_jobs_monitor.h>
 #include <cli_progress_reporter.h>
@@ -98,6 +99,8 @@
 #include <wildcards_and_files_ext.h>
 #include "pcbnew_jobs_handler.h"
 #include <diff_merge/diff_doc_kind.h>
+#include <diff_merge/fp_digest.h>
+#include <pcb_io/pcb_io_mgr.h>
 #include <reporter.h>
 #ifndef KICAD_HEADLESS_API
 #include "git/kigit_pcb_merge.h"
@@ -316,6 +319,49 @@ static float footprintLibraryLoadProgress()
         return *progress;
 
     return 1.0f;
+}
+
+
+/**
+ * The footprints placed on the board saved at aFile, read as Release Design checks them. A JSON object whose
+ * parts array holds objects with reference, lib_id and digest, and whose files array holds aFile as an object with
+ * its path and written, its std::filesystem::file_time_type count taken just before the open. Nothing when the
+ * board does not load.
+ */
+static std::optional<std::string> PcbCollectPlacedParts( const wxString& aFile, PROJECT& aProject,
+                                                         PROGRESS_REPORTER* aReporter )
+{
+    std::unique_ptr<BOARD> board;
+    std::error_code        ec;
+
+    // Taken before the open, so a write during the load leaves this time older than the file
+    const std::filesystem::file_time_type written = std::filesystem::last_write_time( ToFsPath( aFile ), ec );
+
+    try
+    {
+        board = PCB_IO_MGR::Load( PCB_IO_MGR::KICAD_SEXP, aFile, nullptr, &aProject, aReporter );
+    }
+    catch( ... )
+    {
+        // A malformed file can throw more than IO_ERROR, which must not reach Release Design's UI thread
+        return std::nullopt;
+    }
+
+    if( !board )
+        return std::nullopt;
+
+    nlohmann::json parts = nlohmann::json::array();
+
+    for( FOOTPRINT* footprint : board->Footprints() )
+    {
+        parts.push_back( { { "reference", footprint->GetReference().utf8_string() },
+                           { "lib_id", footprint->GetFPID().Format().wx_str().utf8_string() },
+                           { "digest", KICAD_DIFF::FootprintDigest( *footprint ).utf8_string() } } );
+    }
+
+    nlohmann::json file = { { "path", aFile.utf8_string() }, { "written", written.time_since_epoch().count() } };
+
+    return nlohmann::json( { { "parts", std::move( parts ) }, { "files", nlohmann::json::array( { file } ) } } ).dump();
 }
 
 
@@ -682,6 +728,9 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
             return KifaceServiceAddress<KIFACE_ATTACH_DIFF_CANVASES_SERVICE>( &pcbnewAttachDiffCanvasesExport );
 #endif
 
+        case KIFACE_COLLECT_PLACED_PARTS:
+            return KifaceServiceAddress<KIFACE_COLLECT_PLACED_PARTS_SERVICE>( &PcbCollectPlacedParts );
+
         default:
             return nullptr;
         }
@@ -711,6 +760,8 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
                                  KICAD_API_SERVER* aServer,
                                  wxString* aError ) override;
 
+    bool HandleApiRequest( const std::string& aRequest, std::string& aResponse ) override;
+
     bool handleOpenPcb( const wxString& aPath, KICAD_API_SERVER* aServer, wxString* aError );
 
     bool handleCreatePcb( const wxString& aPath, KICAD_API_SERVER* aServer, wxString* aError );
@@ -720,6 +771,9 @@ static struct IFACE : public KIFACE_BASE, public UNITS_PROVIDER
 
     /// Serve the footprint library commands for the project at aProjectPath.  Since 11.0.
     bool handleOpenProject( const wxString& aProjectPath, KICAD_API_SERVER* aServer, wxString* aError );
+
+    bool handleCreateFootprint( const wxString& aProjectPath, const LIB_ID& aFpid, KICAD_API_SERVER* aServer,
+                                wxString* aError );
 
     void PreloadLibraries( KIWAY* aKiway ) override;
     void ProjectChanged() override;
@@ -732,7 +786,7 @@ private:
     std::unique_ptr<PCBNEW_JOBS_HANDLER> m_jobHandler;
     std::shared_ptr<BACKGROUND_JOB>      m_libraryPreloadBackgroundJob;
     std::future<void>                    m_libraryPreloadReturn;
-    std::atomic_bool                     m_libraryPreloadInProgress;
+    LIBRARY_PRELOAD_GATE                 m_libraryPreloadGate;
     std::atomic_bool                     m_libraryPreloadAbort;
 
     void closeBoard( KICAD_API_SERVER* aServer );
@@ -1003,7 +1057,19 @@ void IFACE::SaveFileAs( const wxString& aProjectBasePath, const wxString& aSrcPr
 
 int IFACE::HandleJob( JOB* aJob, REPORTER* aReporter, PROGRESS_REPORTER* aProgressReporter )
 {
-    return m_jobHandler->RunJob( aJob, aReporter, aProgressReporter );
+    // An asynchronous API job runs on the registry's worker thread while other commands may be
+    // editing the open document, so it keeps to its own copy.  Everything else reads the live one.
+    const bool useOpenDocument = m_openContext && wxIsMainThread();
+
+    if( useOpenDocument )
+        m_jobHandler->SetOpenBoard( m_openContext->GetBoard(), m_openContext->GetToolManager() );
+
+    int exitCode = m_jobHandler->RunJob( aJob, aReporter, aProgressReporter );
+
+    if( useOpenDocument )
+        m_jobHandler->SetOpenBoard( nullptr, nullptr );
+
+    return exitCode;
 }
 
 
@@ -1071,6 +1137,9 @@ bool IFACE::HandleApiOpenDocument( const DOCUMENT_SPEC& aSpec, KICAD_API_SERVER*
     if( aSpec.kind == DOCUMENT_SPEC::KIND::PROJECT_KIND )
         return handleOpenProject( aSpec.path, aServer, aError );
 
+    if( aSpec.kind == DOCUMENT_SPEC::KIND::CREATE_LIBID_KIND )
+        return handleCreateFootprint( aSpec.path, aSpec.libId, aServer, aError );
+
     if( aSpec.kind == DOCUMENT_SPEC::KIND::CREATE_KIND )
         return handleCreatePcb( aSpec.path, aServer, aError );
 
@@ -1083,6 +1152,21 @@ bool IFACE::HandleApiOpenDocument( const DOCUMENT_SPEC& aSpec, KICAD_API_SERVER*
     }
 
     return handleOpenPcb( aSpec.path, aServer, aError );
+}
+
+
+bool IFACE::HandleApiRequest( const std::string& aRequest, std::string& aResponse )
+{
+    if( m_kiway )
+    {
+        if( PCB_EDIT_FRAME* frame = dynamic_cast<PCB_EDIT_FRAME*>( m_kiway->Player( FRAME_PCB_EDITOR, false ) ) )
+            return frame->HandleApiRequest( aRequest, aResponse );
+    }
+
+    if( m_openHandler )
+        return m_openHandler->HandleInternalApiRequest( aRequest, aResponse );
+
+    return false;
 }
 
 
@@ -1099,24 +1183,28 @@ bool IFACE::handleOpenFootprint( const wxString& aProjectPath, const wxString& a
         return false;
     }
 
-    wxFileName projectPath( aProjectPath );
-    projectPath.MakeAbsolute();
-
     SETTINGS_MANAGER& settingsManager = Pgm().GetSettingsManager();
+    PROJECT* project = &settingsManager.Prj();
 
-    if( !settingsManager.LoadProject( projectPath.GetFullPath(), true ) )
+    if( !aProjectPath.IsEmpty() )
     {
-        wxLogTrace( traceApi, "Warning: no project file found for %s", aProjectPath );
-    }
+        wxFileName projectPath( aProjectPath );
+        projectPath.MakeAbsolute();
 
-    PROJECT* project = settingsManager.GetProject( projectPath.GetFullPath() );
+        if( !settingsManager.LoadProject( projectPath.GetFullPath(), true ) )
+        {
+            wxLogTrace( traceApi, "Warning: no project file found for %s", aProjectPath );
+        }
 
-    if( !project )
-    {
-        if( aError )
-            *aError = wxString::Format( wxS( "Error loading project for %s" ), aProjectPath );
+        project = settingsManager.GetProject( projectPath.GetFullPath() );
 
-        return false;
+        if( !project )
+        {
+            if( aError )
+                *aError = wxString::Format( wxS( "Error loading project for %s" ), aProjectPath );
+
+            return false;
+        }
     }
 
     std::shared_ptr<HEADLESS_FOOTPRINT_CONTEXT> newContext;
@@ -1302,6 +1390,93 @@ bool IFACE::handleOpenPcb( const wxString& aPath, KICAD_API_SERVER* aServer, wxS
 }
 
 
+bool IFACE::handleCreateFootprint( const wxString& aProjectPath, const LIB_ID& aFpid, KICAD_API_SERVER* aServer,
+                                   wxString* aError )
+{
+    wxString nickname = aFpid.GetUniStringLibNickname();
+    wxString fpName = aFpid.GetUniStringLibItemName();
+
+    if( !aFpid.IsValid() || nickname.IsEmpty() || fpName.IsEmpty() )
+    {
+        if( aError )
+            *aError = wxS( "A valid library identifier is required to create a footprint" );
+
+        return false;
+    }
+
+    SETTINGS_MANAGER& settingsManager = Pgm().GetSettingsManager();
+    PROJECT* project = &settingsManager.Prj();
+
+    if( !aProjectPath.IsEmpty() )
+    {
+        wxFileName projectPath( aProjectPath );
+        projectPath.MakeAbsolute();
+
+        if( !settingsManager.LoadProject( projectPath.GetFullPath(), true ) )
+            wxLogTrace( traceApi, "Warning: no project file found for %s", aProjectPath );
+
+        project = settingsManager.GetProject( projectPath.GetFullPath() );
+
+        if( !project )
+        {
+            if( aError )
+                *aError = wxString::Format( wxS( "Error loading project for %s" ), aProjectPath );
+
+            return false;
+        }
+    }
+
+    FOOTPRINT_LIBRARY_ADAPTER* adapter = PROJECT_PCB::FootprintLibAdapter( project );
+    std::optional<LIBRARY_TABLE_ROW*> row = adapter->GetRow( nickname );
+
+    if( !row.has_value() )
+    {
+        if( aError )
+            *aError = wxString::Format( wxS( "Library not found: %s" ), nickname );
+
+        return false;
+    }
+
+    if( ( *row )->Disabled() )
+    {
+        if( aError )
+            *aError = wxString::Format( wxS( "Library is disabled: %s" ), nickname );
+
+        return false;
+    }
+
+    adapter->LoadLibraryEntry( nickname );
+
+    if( !adapter->IsWritable( nickname ) )
+    {
+        if( aError )
+            *aError = wxString::Format( wxS( "Library is not writable: %s" ), nickname );
+
+        return false;
+    }
+
+    auto footprint = std::make_unique<FOOTPRINT>( nullptr );
+    footprint->SetFPID( aFpid );
+
+    std::shared_ptr<HEADLESS_FOOTPRINT_CONTEXT> newContext = std::make_shared<HEADLESS_FOOTPRINT_CONTEXT>(
+            std::move( footprint ), aFpid, project, GetAppSettings<FOOTPRINT_EDITOR_SETTINGS>( "fpedit" ), m_kiway );
+
+    closeFootprint( aServer );
+
+    if( !m_apiHandlerFpLibs )
+    {
+        m_apiHandlerFpLibs = std::make_unique<API_HANDLER_FP_LIBRARIES>();
+        aServer->RegisterHandler( m_apiHandlerFpLibs.get() );
+    }
+
+    m_openFpContext = std::move( newContext );
+    m_openFpHandler = std::make_unique<API_HANDLER_FOOTPRINT>( m_openFpContext, nullptr );
+    aServer->RegisterHandler( m_openFpHandler.get() );
+
+    return true;
+}
+
+
 bool IFACE::handleCreatePcb( const wxString& aPath, KICAD_API_SERVER* aServer, wxString* aError )
 {
     wxFileName boardPath( aPath );
@@ -1443,12 +1618,11 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
 {
     wxCHECK( aKiway, /* void */ );
 
-    // Use compare_exchange to atomically check and set the flag to prevent race conditions
-    // when PreloadLibraries is called multiple times concurrently (e.g., from project manager
-    // and pcb editor both scheduling via CallAfter)
-    bool expected = false;
+    if( !aKiway->IsLibraryPreloadWanted( KIWAY::FACE_PCB ) )
+        return;
 
-    if( !m_libraryPreloadInProgress.compare_exchange_strong( expected, true ) )
+    // A request while a preload runs makes it load again, so rows added since it started still load
+    if( !m_libraryPreloadGate.Enter() )
         return;
 
     Pgm().ClearLibraryLoadMessages();
@@ -1464,37 +1638,47 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
 
             FOOTPRINT_LIBRARY_ADAPTER* adapter = PROJECT_PCB::FootprintLibAdapter( &aKiway->Prj() );
 
-            reporter->Report( _( "Loading Footprint Libraries" ) );
-            bool aborted = !adapter->RunPreload( *reporter, m_libraryPreloadAbort );
+            bool aborted = false;
 
-            // If aborted, skip operations that use the adapter since the project may have changed
-            // and the adapter's project reference could be stale. This prevents use-after-free
-            // crashes when switching projects during library preload.
-            if( !aborted )
+            auto finish =
+                    [&]()
+                    {
+                        // If aborted, skip operations that use the adapter since the project may have changed
+                        // and the adapter's project reference could be stale. This prevents use-after-free
+                        // crashes when switching projects during library preload.
+                        if( !aborted )
+                        {
+                            // Report library load errors from adapter
+                            Pgm().AddLibraryLoadMessages( adapter->GetLibraryLoadErrors() );
+                        }
+                        else
+                        {
+                            wxLogTrace( traceLibraries,
+                                        "pcbnew PreloadLibraries: aborted, skipping footprint processing" );
+                        }
+
+                        Pgm().GetBackgroundJobMonitor().Remove( m_libraryPreloadBackgroundJob );
+                        m_libraryPreloadBackgroundJob.reset();
+
+                        // Only send reload notifications if we weren't aborted
+                        if( !aborted )
+                        {
+                            std::string payload = "";
+                            aKiway->ExpressMail( FRAME_PCB_EDITOR, MAIL_RELOAD_LIB, payload, nullptr, true );
+                            aKiway->ExpressMail( FRAME_FOOTPRINT_EDITOR, MAIL_RELOAD_LIB, payload, nullptr, true );
+                            aKiway->ExpressMail( FRAME_CVPCB, MAIL_RELOAD_LIB, payload, nullptr, true );
+                        }
+
+                        // A cancel that came after the loop left the flag set, and it would end the next preload
+                        // at once
+                        m_libraryPreloadAbort.store( false );
+                    };
+
+            do
             {
-                // Report library load errors from adapter
-                Pgm().AddLibraryLoadMessages( adapter->GetLibraryLoadErrors() );
-            }
-            else
-            {
-                wxLogTrace( traceLibraries, "pcbnew PreloadLibraries: aborted, skipping footprint processing" );
-            }
-
-            Pgm().GetBackgroundJobMonitor().Remove( m_libraryPreloadBackgroundJob );
-            m_libraryPreloadBackgroundJob.reset();
-
-            // Only send reload notifications if we weren't aborted
-            if( !aborted )
-            {
-                std::string payload = "";
-                aKiway->ExpressMail( FRAME_PCB_EDITOR, MAIL_RELOAD_LIB, payload, nullptr, true );
-                aKiway->ExpressMail( FRAME_FOOTPRINT_EDITOR, MAIL_RELOAD_LIB, payload, nullptr, true );
-                aKiway->ExpressMail( FRAME_CVPCB, MAIL_RELOAD_LIB, payload, nullptr, true );
-            }
-
-            // A cancel that came after the loop left the flag set, and it would end the next preload at once
-            m_libraryPreloadAbort.store( false );
-            m_libraryPreloadInProgress.store( false );
+                reporter->Report( _( "Loading Footprint Libraries" ) );
+                aborted = !adapter->RunPreload( *reporter, m_libraryPreloadAbort );
+            } while( m_libraryPreloadGate.Again( aborted, finish ) );
         };
 
 #ifdef KICAD_HEADLESS_API
@@ -1514,25 +1698,14 @@ void IFACE::PreloadLibraries( KIWAY* aKiway )
 
 void IFACE::ProjectChanged()
 {
-    if( m_libraryPreloadInProgress.load() )
-        m_libraryPreloadAbort.store( true );
+    CancelPreload( false );
 }
 
 
 void IFACE::CancelPreload( bool aBlock )
 {
-    if( m_libraryPreloadInProgress.load() )
-    {
-        m_libraryPreloadAbort.store( true );
-
-        if( aBlock )
-        {
-            m_libraryPreloadReturn.wait();
-
-            // The preload has ended, so a flag it never read can only stop the next one
-            m_libraryPreloadAbort.store( false );
-        }
-    }
+    if( m_libraryPreloadGate.RequestCancel( m_libraryPreloadAbort ) && aBlock )
+        m_libraryPreloadReturn.wait();
 }
 
 

@@ -27,7 +27,7 @@
 #include <fmt/format.h>
 
 #include <api/api_utils.h>
-#include <api/common/commands/cross_probe_commands.pb.h>
+#include <api/internal/cross_probe_commands.pb.h>
 
 #include "../common_ogl/ogl_utils.h"
 #include "eda_3d_canvas.h"
@@ -205,8 +205,7 @@ void EDA_3D_CANVAS::releaseOpenGL()
 {
     // Join the bg worker before taking the GL lock or destroying renderers. The worker
     // may still be in ReloadRaytracingForHitTesting() and must not outlive either renderer.
-    if( m_3d_render_opengl )
-        m_3d_render_opengl->StopBgWorker();
+    StopBgWorker();
 
     if( m_glRC )
     {
@@ -323,11 +322,7 @@ bool  EDA_3D_CANVAS::initializeOpenGL()
         }
     }
 
-#if wxCHECK_VERSION( 3, 3, 3 )
-    wxGLCanvas::SetSwapInterval( -1 );
-#else
     GL_UTILS::SetSwapInterval( this, -1 );
-#endif
 
     m_is_opengl_initialized = true;
 
@@ -348,10 +343,16 @@ void EDA_3D_CANVAS::JoinBgWorker()
 }
 
 
-void EDA_3D_CANVAS::ReloadRequest( BOARD* aBoard , S3D_CACHE* aCachePointer )
+void EDA_3D_CANVAS::StopBgWorker()
 {
     if( m_3d_render_opengl )
         m_3d_render_opengl->StopBgWorker();
+}
+
+
+void EDA_3D_CANVAS::ReloadRequest( BOARD* aBoard, S3D_CACHE* aCachePointer )
+{
+    StopBgWorker();
 
     if( aCachePointer != nullptr )
         m_boardAdapter.Set3dCacheManager( aCachePointer );
@@ -1244,13 +1245,13 @@ void EDA_3D_CANVAS::OnLeftUp( wxMouseEvent& event )
         // kind of frame has ExpressMail stuff
         if( EDA_3D_VIEWER_FRAME* frame = dynamic_cast<EDA_3D_VIEWER_FRAME*>( wxGetTopLevelParent( this ) ) )
         {
-            kiapi::common::commands::SyncSelection sync;
+            kiapi::internal::SyncSelection sync;
 
             if( footprint )
                 sync.add_items()->mutable_footprint()->set_reference( footprint->GetReference().ToUTF8() );
 
-            sync.set_mode( kiapi::common::commands::SyncSelectionMode::SSM_ITEMS_ONLY );
-            sync.set_context( kiapi::common::commands::SyncSelectionContext::SSC_IMPLICIT );
+            sync.set_mode( kiapi::internal::SyncSelectionMode::SSM_ITEMS_ONLY );
+            sync.set_context( kiapi::internal::SyncSelectionContext::SSC_IMPLICIT );
 
             std::string payload;
 

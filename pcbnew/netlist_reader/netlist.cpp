@@ -42,6 +42,7 @@ using namespace std::placeholders;
 #include <tools/drc_tool.h>
 #include <tools/pcb_actions.h>
 #include <tools/pcb_selection_tool.h>
+#include <widgets/net_inspector_panel.h>
 #include <project/project_file.h>  // LAST_PATH_TYPE
 
 
@@ -79,7 +80,8 @@ bool PCB_EDIT_FRAME::ReadNetlistFromFile( const wxString &aFilename, NETLIST& aN
 }
 
 
-void PCB_EDIT_FRAME::OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool* aDidRunDragCommand )
+void PCB_EDIT_FRAME::OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool* aDidRunDragCommand,
+                                       bool aInteractive )
 {
     BOARD* board = GetBoard();
 
@@ -136,12 +138,13 @@ void PCB_EDIT_FRAME::OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool* aD
     // Spread new footprints.
     std::vector<FOOTPRINT*> newFootprints = aUpdater.GetAddedFootprints();
 
-    GetToolManager()->RunAction( ACTIONS::selectionClear );
+    if( aInteractive )
+        GetToolManager()->RunAction( ACTIONS::selectionClear );
 
     SpreadFootprints( &newFootprints, { 0, 0 }, true );
 
     // Start drag command for new footprints
-    if( !newFootprints.empty() )
+    if( aInteractive && !newFootprints.empty() )
     {
         EDA_ITEMS items;
         std::copy( newFootprints.begin(), newFootprints.end(), std::back_inserter( items ) );
@@ -152,6 +155,9 @@ void PCB_EDIT_FRAME::OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool* aD
 
     board->CompileRatsnest();
     SetMsgPanel( board );
+
+    if( m_netInspectorPanel )
+        m_netInspectorPanel->OnNetlistUpdated();
 
     UpdateVariantSelectionCtrl();
 

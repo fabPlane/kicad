@@ -316,6 +316,7 @@ OPENGL_GAL::OPENGL_GAL( const KIGFX::VC_SETTINGS& aVcSettings, GAL_DISPLAY_OPTIO
         m_ownContextGroupId( m_contextGroupId ),
         m_mouseListener( aMouseListener ),
         m_paintListener( aPaintListener ),
+        m_paintPending( false ),
         m_currentManager( nullptr ),
         m_cachedManager( nullptr ),
         m_nonCachedManager( nullptr ),
@@ -577,8 +578,22 @@ wxString OPENGL_GAL::CheckFeatures( GAL_DISPLAY_OPTIONS& aOptions )
 void OPENGL_GAL::PostPaint( wxPaintEvent& aEvent )
 {
     // posts an event to m_paint_listener to ask for redraw the canvas.
-    if( m_paintListener )
-        wxPostEvent( m_paintListener, aEvent );
+    if( !m_paintListener || m_paintPending )
+        return;
+
+    // Yields hold posted paints back while GTK keeps drawing; each would render and swap, so keep one
+    m_paintPending = true;
+
+    // Queued on the GAL since a disabled listener drops the call.  Posting again rather than painting
+    // here lets a repaint that recreates the GAL run after this callback unwinds
+    CallAfter(
+            [this, event = aEvent]()
+            {
+                m_paintPending = false;
+
+                if( m_paintListener )
+                    wxPostEvent( m_paintListener, event );
+            } );
 }
 
 
@@ -3485,12 +3500,7 @@ void OPENGL_GAL::init()
         throw std::runtime_error( "Requested texture size is not supported" );
     }
 
-#if wxCHECK_VERSION( 3, 3, 3 )
-    wxGLCanvas::SetSwapInterval( -1 );
-    m_swapInterval = wxGLCanvas::GetSwapInterval();
-#else
     m_swapInterval = GL_UTILS::SetSwapInterval( this, -1 );
-#endif
 
     m_cachedManager = new VERTEX_MANAGER( true );
     m_nonCachedManager = new VERTEX_MANAGER( false );

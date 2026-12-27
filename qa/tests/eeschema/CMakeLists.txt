@@ -76,11 +76,13 @@ set( QA_EESCHEMA_SRCS
     sch_io/cadstar/test_issue26025_pin_renumber.cpp
     sch_io/cadstar/test_issue26030_net_label_split.cpp
     sch_io/cadstar/test_issue26031_wire_over_pin.cpp
+    sch_io/test_sch_io_cancel.cpp
     sch_io/kicad_sexpr/test_sch_io_kicad_sexpr_leak_cache.cpp
 
     erc/test_erc_annotation.cpp
     erc/test_erc_empty_label.cpp
     erc/test_erc_empty_power_value.cpp
+    erc/test_erc_fileless_sheet.cpp
     erc/test_erc_four_way.cpp
 	erc/test_erc_label_not_connected.cpp
 	erc/test_erc_multiple_pin_to_pin.cpp
@@ -113,6 +115,7 @@ set( QA_EESCHEMA_SRCS
     erc/test_erc_net_chain_pin_to_pin.cpp
     erc/test_erc_pin_context.cpp
     erc/test_erc_power_pin_marker_location.cpp
+    erc/test_erc_lib_part_not_released.cpp
     erc/test_erc_lib_symbol_mismatch.cpp
     erc/test_erc_lib_symbol_field_position.cpp
     erc/test_erc_footprint_filters.cpp
@@ -124,6 +127,7 @@ set( QA_EESCHEMA_SRCS
     test_issue24314_power_flag_designators.cpp
     test_annotation_units_integration.cpp
     test_connectivity_algo.cpp
+    test_lib_symbol_jumper_pins.cpp
     test_connectivity_bus.cpp
     test_connectivity_facade.cpp
     test_connectivity_navigation.cpp
@@ -141,6 +145,7 @@ set( QA_EESCHEMA_SRCS
     test_issue18119_bus_hierarchy.cpp
     test_issue18299_bus_member_rename.cpp
     test_issue23840_bus_group_to_vector.cpp
+    test_issue25634_bus_group_prefix.cpp
     test_issue19951_directive_label_coincident.cpp
     test_issue20173_paste_subsheet.cpp
     test_issue21401_paste_pin_numbers.cpp
@@ -173,6 +178,7 @@ set( QA_EESCHEMA_SRCS
     test_issue24915_job_variant_fields.cpp
     test_issue24943_variant_unit_sync.cpp
     test_issue25119_bom_netlist_variant.cpp
+    test_issue25868_cli_variant_symbol_libs.cpp
     test_issue25198_multi_top_level_plot.cpp
     test_job_export_sch_plot_path.cpp
     test_issue25869_variant_lib_symbols.cpp
@@ -221,6 +227,9 @@ set( QA_EESCHEMA_SRCS
     test_bus_parsing.cpp
     test_sch_differ.cpp
     test_sch_merge_applier.cpp
+    test_mdw_placed_parts.cpp
+    test_mdw_workspace_row_item.cpp
+    test_sym_digest.cpp
     test_sym_lib_differ.cpp
     test_label_bus_connectivity.cpp
     test_label_bounding_box.cpp
@@ -228,6 +237,7 @@ set( QA_EESCHEMA_SRCS
     test_issue23743_sync_derived_fields.cpp
     test_ee_grid_helper.cpp
     test_ee_snap_pipeline.cpp
+    test_sch_view_layer_order.cpp
     test_netlist_exporter_kicad.cpp
     test_issue24330_netlist_pin_truncation.cpp
     test_ee_item.cpp
@@ -239,6 +249,7 @@ set( QA_EESCHEMA_SRCS
     test_sch_api_enums.cpp
     test_sch_api_handler.cpp
     test_sch_api_symbol_handler.cpp
+    test_sch_api_annotation.cpp
     test_sch_api_hittest.cpp
     test_sch_api_proto.cpp
     test_sch_commit.cpp
@@ -285,6 +296,7 @@ set( QA_EESCHEMA_SRCS
     test_pin_stacked_layout.cpp
     test_pin_text_overlap.cpp
     test_pin_number_default_style_clearance.cpp
+    test_pin_number_display.cpp
     test_remote_symbol_download_security.cpp
     test_remote_symbol_import.cpp
     test_remote_symbol_load_from_payload.cpp

@@ -175,6 +175,8 @@ void DIALOG_GLOBAL_EDIT_TEXT_AND_GRAPHICS::processItem( SCH_COMMIT* aCommit,
 
     if( EDA_TEXT* eda_text = dynamic_cast<EDA_TEXT*>( aItem ) )
     {
+        bool positioningModified = false;
+
         if( !m_textSize.IsIndeterminate() )
             eda_text->SetTextSize( VECTOR2I( m_textSize.GetIntValue(), m_textSize.GetIntValue() ) );
 
@@ -184,33 +186,40 @@ void DIALOG_GLOBAL_EDIT_TEXT_AND_GRAPHICS::processItem( SCH_COMMIT* aCommit,
         if( m_hAlign->GetStringSelection() != INDETERMINATE_ACTION )
         {
             GR_TEXT_H_ALIGN_T hAlign = EDA_TEXT::MapHorizJustify( m_hAlign->GetSelection() - 1 );
-            SCH_SYMBOL*       parentSymbol = dynamic_cast<SCH_SYMBOL*>( aItem->GetParent() );
+            SCH_FIELD*        field = dynamic_cast<SCH_FIELD*>( aItem );
 
-            if( parentSymbol && parentSymbol->GetTransform().x1 < 0 )
+            if( field )
             {
-                if( hAlign == GR_TEXT_H_ALIGN_LEFT )
-                    hAlign = GR_TEXT_H_ALIGN_RIGHT;
-                else if( hAlign == GR_TEXT_H_ALIGN_RIGHT )
-                    hAlign = GR_TEXT_H_ALIGN_LEFT;
+                positioningModified |= field->GetEffectiveHorizJustify() != hAlign;
+                field->SetEffectiveHorizJustify( hAlign );
             }
-
-            eda_text->SetHorizJustify( hAlign );
+            else
+            {
+                eda_text->SetHorizJustify( hAlign );
+            }
         }
 
         if( m_vAlign->GetStringSelection() != INDETERMINATE_ACTION )
         {
             GR_TEXT_V_ALIGN_T vAlign = EDA_TEXT::MapVertJustify( m_vAlign->GetSelection() - 1 );
-            SCH_SYMBOL*       parentSymbol = dynamic_cast<SCH_SYMBOL*>( aItem->GetParent() );
+            SCH_FIELD*        field = dynamic_cast<SCH_FIELD*>( aItem );
 
-            if( parentSymbol && parentSymbol->GetTransform().y1 < 0 )
+            if( field )
             {
-                if( vAlign == GR_TEXT_V_ALIGN_TOP )
-                    vAlign = GR_TEXT_V_ALIGN_BOTTOM;
-                else if( vAlign == GR_TEXT_V_ALIGN_BOTTOM )
-                    vAlign = GR_TEXT_V_ALIGN_TOP;
+                positioningModified |= field->GetEffectiveVertJustify() != vAlign;
+                field->SetEffectiveVertJustify( vAlign );
             }
+            else
+            {
+                eda_text->SetVertJustify( vAlign );
+            }
+        }
 
-            eda_text->SetVertJustify( vAlign );
+        // Keep a later autoplace from undoing the new justification
+        if( positioningModified )
+        {
+            if( SCH_ITEM* parent = dynamic_cast<SCH_ITEM*>( aItem->GetParent() ) )
+                parent->SetFieldsAutoplaced( AUTOPLACE_NONE );
         }
 
         if( m_italic->Get3StateValue() != wxCHK_UNDETERMINED )
@@ -531,14 +540,15 @@ bool DIALOG_GLOBAL_EDIT_TEXT_AND_GRAPHICS::TransferDataFromWindow()
 
     hold.reset();
 
+    // Reset the view to where we left the user before the push retitles and redraws it
+    m_parent->SetCurrentSheet( currentSheet );
+
     if( !commit.Empty() )
     {
         commit.Push( _( "Edit Text and Graphics" ) );
         m_parent->HardRedraw();
     }
 
-    // Reset the view to where we left the user
-    m_parent->SetCurrentSheet( currentSheet );
     m_parent->Refresh();
 
     return true;

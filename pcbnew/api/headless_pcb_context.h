@@ -63,13 +63,14 @@ public:
 
     bool SaveBoardAs( const wxString& aFileName ) override;
 
-    bool SavePcbCopy( const wxString& aFileName, bool aCreateProject, bool aHeadless ) override;
+    bool SavePcbCopy( const wxString& aFileName, bool aCreateProject, bool aHeadless,
+                      bool aOverwrite = false ) override;
 
     bool ReadNetlistFromFile( const wxString& aFilename, NETLIST& aNetlist, REPORTER& aReporter ) override;
 
     std::unique_ptr<BOARD_NETLIST_UPDATER> MakeNetlistUpdater() override;
 
-    void OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater ) override;
+    void OnNetlistChanged( BOARD_NETLIST_UPDATER& aUpdater, bool aInteractive = true ) override;
 
     API_UNDO_STACK* GetUndoStack() const override { return m_undoStack.get(); }
     bool RevertToSaved() override;

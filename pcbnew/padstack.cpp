@@ -180,6 +180,22 @@ bool PADSTACK::operator==( const PADSTACK& aOther ) const
     if( m_backPostMachining != aOther.m_backPostMachining )
         return false;
 
+    // A custom padstack stores some layers and reads the rest through, so compare what every copper
+    // layer resolves to; walking only one side's stored layers makes equality one-sided
+    if( m_mode == MODE::CUSTOM )
+    {
+        if( m_copperProps.empty() || aOther.m_copperProps.empty() )
+            return m_copperProps.empty() == aOther.m_copperProps.empty();
+
+        for( PCB_LAYER_ID layer : LSET::AllCuMask().Seq() )
+        {
+            if( CopperLayer( layer ) != aOther.CopperLayer( layer ) )
+                return false;
+        }
+
+        return true;
+    }
+
     bool copperMatches = true;
 
     ForEachUniqueLayer(
@@ -1536,7 +1552,13 @@ int PADSTACK::Compare( const PADSTACK* aLeft, const PADSTACK* aRight )
     TEST( (int) aLeft->m_mode, (int) aRight->m_mode );
 
     if( aLeft->m_layerSet != aRight->m_layerSet )
-        return aLeft->m_layerSet.Seq() < aRight->m_layerSet.Seq();
+    {
+        const LSEQ leftSeq = aLeft->m_layerSet.Seq();
+        const LSEQ rightSeq = aRight->m_layerSet.Seq();
+
+        if( leftSeq != rightSeq )
+            return leftSeq < rightSeq ? -1 : 1;
+    }
 
     if( ( diff = wxString( aLeft->CustomName() ).Cmp( aRight->CustomName() ) ) != 0 )
         return diff;
@@ -1567,6 +1589,21 @@ int PADSTACK::Compare( const PADSTACK* aLeft, const PADSTACK* aRight )
 
     if( ( diff = aLeft->m_backPostMachining.Compare( aRight->m_backPostMachining ) ) != 0 )
         return diff;
+
+    // Custom padstacks store some layers and read the rest through, so walk every copper layer
+    if( aLeft->m_mode == MODE::CUSTOM )
+    {
+        if( aLeft->m_copperProps.empty() || aRight->m_copperProps.empty() )
+            return (int) aRight->m_copperProps.empty() - (int) aLeft->m_copperProps.empty();
+
+        for( PCB_LAYER_ID layer : LSET::AllCuMask().Seq() )
+        {
+            if( ( diff = aLeft->CopperLayer( layer ).Compare( aRight->CopperLayer( layer ) ) ) != 0 )
+                return diff;
+        }
+
+        return 0;
+    }
 
     aLeft->ForEachUniqueLayer(
             [&]( PCB_LAYER_ID aLayer )

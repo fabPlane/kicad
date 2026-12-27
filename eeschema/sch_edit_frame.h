@@ -42,6 +42,7 @@
 #include <widgets/net_navigator_tree.h>
 #include <map>
 #include <connectivity/conn_subscription.h>
+#include <mdw/client/mdw_subscription.h>
 
 class SCH_ITEM;
 class EDA_ITEM;
@@ -71,6 +72,8 @@ class PROGRESS_REPORTER;
 class wxSearchCtrl;
 class wxGenericTreeCtrl;
 class BITMAP_BUTTON;
+class MDW_STATUS_PILL;
+class TOOL_MANAGER;
 
 
 namespace SCH_CONNECTIVITY
@@ -218,6 +221,10 @@ public:
      */
     void SetContentModified( bool aModified );
 
+    /// Recompute the Design Workspace status pill from the active project's session and
+    /// re-observe its event bus. Safe to call with no binding or in standalone mode.
+    void UpdateWorkspacePill();
+
     SEVERITY GetSeverity( int aErrorCode ) const override;
 
     /**
@@ -353,6 +360,8 @@ public:
      * Tell Pcbnew to clear the existing highlighted net, if one exists
      */
     void SendCrossProbeClearHighlight();
+
+    bool HandleApiRequest( const std::string& aRequest, std::string& aResponse );
 
     const wxString& GetHighlightedConnection() const
     {
@@ -1083,6 +1092,8 @@ protected:
     void onPluginAvailabilityChanged( wxCommandEvent& aEvt );
 
 private:
+    void sendCurrentSheetPath();
+
     /// Register the loaded schematic and its project for autosave history. A no-op when they already are.
     void registerHistorySaver();
 
@@ -1123,6 +1134,29 @@ private:
     void initScreenZoom();
 
     /**
+     * Leave the frame on an empty schematic after a load that failed or was cancelled.
+     *
+     * SetSchematic() has already freed the old sheets, so every view that holds a sheet path,
+     * such as the hierarchy navigator and the navigation history, is rebuilt.
+     */
+    void showEmptySchematic();
+
+    /**
+     * Send #EDA_EVT_SCHEMATIC_CHANGED to this frame and to every schematic change listener.
+     */
+    void broadcastSchematicChanged();
+
+    /**
+     * Make the symbol fields table let go of the schematic before it is freed.
+     *
+     * The table is destroyed with any unsaved edits, as on a project change.
+     */
+    void releaseSchematic();
+
+    /// Destroy the symbol fields table, which holds pointers into the schematic, discarding unsaved edits.
+    void destroySymbolFieldsTable();
+
+    /**
      * Verify that the symbol library links \a aSheet and all of its child sheets have
      * been remapped to the symbol library table.
      *
@@ -1149,9 +1183,11 @@ private:
      * @param aSavePath is the full path of the destination file
      * @param isSaveAs indicates this is a save-as or save-copy-as operation, and that the dirty
      *                 bit should NOT be cleared on the sheet
+     * @param aProperties are passed to the schematic writer.
      * @return True if the file has been saved.
      */
-    bool saveSchematicFile( SCH_SHEET* aSheet, const wxString& aSavePath, bool isSaveAs );
+    bool saveSchematicFile( SCH_SHEET* aSheet, const wxString& aSavePath, bool isSaveAs,
+                            const std::map<std::string, UTF8>* aProperties = nullptr );
 
     /**
      * Show the older-format infobar.
@@ -1218,6 +1254,8 @@ private:
     DIALOG_ERC*                 m_ercDialog;
     DIALOG_BOOK_REPORTER*       m_diffSymbolDialog;
     HIERARCHY_PANE*             m_hierarchy;
+    MDW_STATUS_PILL*            m_workspacePill = nullptr;
+    MDW_SUBSCRIPTION            m_libraryUpdates;
     DIALOG_SYMBOL_FIELDS_TABLE* m_symbolFieldsTableDialog;
     DIALOG_SCHEMATIC_SETUP*     m_schematicSetupDialog;
 
@@ -1252,6 +1290,35 @@ private:
     std::unique_ptr<API_HANDLER_COMMON> m_apiHandlerCommon;
     std::unique_ptr<API_HANDLER_LIBRARIES> m_apiLibrariesHandler;
 };
+
+
+/**
+ * Change the file backing a schematic sheet, without requiring an editor frame.
+ *
+ * Same behavior as SCH_EDIT_FRAME::ChangeSheetFile but takes the schematic and parent sheet
+ * path explicitly. When \a aFrame is null the operation runs headless: confirmation prompts
+ * are accepted, no dialogs are shown, and failures are reported only through \a aError.
+ *
+ * @param aSchematic is the schematic containing \a aSheet.
+ * @param aParentPath is the path of the parent sheet used for relative filename resolution.
+ * @param aSheet is the sheet whose backing file is being changed.
+ * @param aNewFilename new relative filename (unix separators, extension already ensured)
+ * @param aClearAnnotationNewItems if non-null, set true when loaded content needs
+ *                                 annotation clearing
+ * @param aIsUndoable if non-null, set false when the operation is not reversible
+ * @param aSourceSheetFilename if non-null and non-empty, source file to copy from
+ *                             (design-block import)
+ * @param aFrame optional editor frame; null for headless operation
+ * @param aToolManager tool manager used for headless connectivity recalculation
+ * @param aError if non-null, receives a description of the failure
+ * @return true on success
+ */
+bool ChangeSheetFile( SCHEMATIC& aSchematic, const SCH_SHEET_PATH& aParentPath,
+                      SCH_SHEET* aSheet, const wxString& aNewFilename,
+                      bool* aClearAnnotationNewItems = nullptr, bool* aIsUndoable = nullptr,
+                      const wxString* aSourceSheetFilename = nullptr,
+                      SCH_EDIT_FRAME* aFrame = nullptr, TOOL_MANAGER* aToolManager = nullptr,
+                      wxString* aError = nullptr );
 
 
 #endif  // SCH_EDIT_FRAME_H

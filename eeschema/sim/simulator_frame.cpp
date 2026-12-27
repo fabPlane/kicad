@@ -32,6 +32,7 @@
 #include <widgets/wx_infobar.h>
 #include <kiway.h>
 #include <confirm.h>
+#include <gestfich.h>
 #include <bitmaps.h>
 #include <wildcards_and_files_ext.h>
 #include <widgets/tuner_slider.h>
@@ -372,7 +373,7 @@ void SIMULATOR_FRAME::UpdateTitle()
     bool                              readOnly = false;
     wxString                          title;
     std::shared_ptr<NGSPICE_SETTINGS> cfg = Prj().GetProjectFile().m_SchematicSettings->m_NgspiceSettings;
-    wxFileName                        filename = Prj().AbsolutePath( cfg->GetWorkbookFilename() );
+    wxFileName                        filename = GetWorkbookFullPath( cfg->GetWorkbookFilename() );
 
     if( filename.IsOk() && filename.FileExists() )
     {
@@ -661,13 +662,12 @@ bool SIMULATOR_FRAME::LoadWorkbook( const wxString& aPath )
 {
     if( m_ui->LoadWorkbook( aPath ) )
     {
-        UpdateTitle();
-
         // Successfully loading a workbook does not count as modifying it.  Clear the modified
         // flag after all the EVT_WORKBOOK_MODIFIED events have been processed.
         CallAfter( [this]()
                    {
                        m_workbookModified = false;
+                       UpdateTitle();
                    } );
 
         return true;
@@ -748,6 +748,19 @@ bool SIMULATOR_FRAME::EditAnalysis()
 }
 
 
+wxString SIMULATOR_FRAME::GetWorkbookFullPath( const wxString& aFilename ) const
+{
+    const std::filesystem::path name = ToFsPath( aFilename );
+
+    if( name.is_absolute() )
+        return aFilename;
+
+    // Join literally, a picked file name may hold '$' or a leading '~'
+    // Collapse '..' lexically so a symlinked project folder cannot redirect it
+    return FromFsPath( ( ToFsPath( Prj().GetProjectPath() ) / name ).lexically_normal() );
+}
+
+
 bool SIMULATOR_FRAME::canCloseWindow( wxCloseEvent& aEvent )
 {
     if( m_workbookModified )
@@ -762,10 +775,12 @@ bool SIMULATOR_FRAME::canCloseWindow( wxCloseEvent& aEvent )
                 filename.SetFullName( Prj().GetProjectName() + wxT( ".wbk" ) );
         }
 
+        filename = GetWorkbookFullPath( filename.GetFullPath() );
+
         return HandleUnsavedChanges( this, _( "Save changes to workbook?" ),
                 [&]() -> bool
                 {
-                    return SaveWorkbook( Prj().AbsolutePath( filename.GetFullName() ) );
+                    return SaveWorkbook( filename.GetFullPath() );
                 } );
     }
 
