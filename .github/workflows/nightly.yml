@@ -32,13 +32,21 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Comma-separated subset of linux-x86_64,macos-arm64,macos-x86_64,windows-x86_64 (empty = all)"
+        description: "Comma-separated subset of linux-x86_64,macos-arm64,windows-x86_64 (empty = all)"
         type: string
         default: ""
       publish:
         description: "Publish the dated and rolling nightly releases (untick to only build and smoke-test a branch)"
         type: boolean
         default: true
+      macos_arm64_archive:
+        description: "URL of a macos-arm64 archive built elsewhere for exactly this commit; it is published instead of building one here"
+        type: string
+        default: ""
+      macos_arm64_sha256:
+        description: "SHA-256 of macos_arm64_archive"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -77,6 +85,7 @@ jobs:
       skip: ${{ steps.skip.outputs.skip }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       platforms: ${{ steps.matrix.outputs.platforms }}
+      built: ${{ steps.matrix.outputs.built }}
     steps:
       - name: Check out the sources
         uses: actions/checkout@v4
@@ -116,9 +125,31 @@ jobs:
         id: matrix
         env:
           REQUESTED: ${{ inputs.platforms }}
+          PREBUILT_MAC: ${{ inputs.macos_arm64_archive }}
         run: |
           set -euo pipefail
-          bash "$NIGHTLY_TOOLS/matrix.sh" "$REQUESTED" | tee -a "$GITHUB_OUTPUT"
+          # `built` is what this run compiles, `platforms` what it delivers: an imported
+          # macos-arm64 archive is delivered but not compiled, and may be all there is to do.
+          if [ -z "$PREBUILT_MAC" ]; then
+            out="$(bash "$NIGHTLY_TOOLS/matrix.sh" "$REQUESTED")"
+            built="$(sed -n 's/^platforms=//p' <<<"$out")"
+            platforms="$built"
+          else
+            REQUESTED="${REQUESTED:-linux-x86_64,windows-x86_64}"
+            REQUESTED="$(tr ', ' '\n\n' <<<"$REQUESTED" | sed '/^$/d; /^macos-arm64$/d' | paste -sd, -)"
+            if [ -n "$REQUESTED" ]; then
+              out="$(bash "$NIGHTLY_TOOLS/matrix.sh" "$REQUESTED")"
+            else
+              out='matrix=[]'
+            fi
+            built="$(sed -n 's/^platforms=//p' <<<"$out")"
+            platforms="${built:+$built }macos-arm64"
+          fi
+          {
+            grep '^matrix=' <<<"$out"
+            echo "built=$built"
+            echo "platforms=$platforms"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Skip when the rolling release already carries this commit
         id: skip
@@ -143,7 +174,7 @@ jobs:
   build:
     name: build (${{ matrix.platform }})
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.built != ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -316,17 +347,47 @@ jobs:
           # An unpublished check run keeps them a little longer so they can be tried out.
           retention-days: ${{ (github.event_name == 'workflow_dispatch' && !inputs.publish) && 7 || 1 }}
 
+  # ------------------------------------------------------------------ prebuilt macos-arm64
+  import:
+    name: import (macos-arm64)
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true' && inputs.macos_arm64_archive != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: nightly-tools
+          sparse-checkout: tools/nightly
+
+      - name: Verify and repack the archive
+        env:
+          URL: ${{ inputs.macos_arm64_archive }}
+          SHA256: ${{ inputs.macos_arm64_sha256 }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: bash "$NIGHTLY_TOOLS/import-archive.sh" "$URL" "$SHA256" "$SHA" macos-arm64 "$TAG" out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kicad-cli-macos-arm64
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
   # ------------------------------------------------------------------ publish
   release:
     name: release
-    needs: [prepare, build]
+    needs: [prepare, build, import]
     # Publish whatever built, even when one platform failed: the manifest says which
     # platforms are at which commit, and the rolling release keeps the previous asset for a
     # platform that did not build tonight.
     # A dispatch with `publish` unticked (a check of a branch such as an upstream sync) builds,
     # smoke-tests and uploads the workflow artifacts but never touches the releases consumers
     # pin.  The schedule has no inputs, so it always publishes.
-    if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish) && needs.prepare.outputs.skip != 'true' && needs.build.result != 'cancelled' && needs.build.result != 'skipped'
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish) && needs.prepare.outputs.skip != 'true' && (needs.build.result == 'success' || needs.build.result == 'failure' || (needs.build.result == 'skipped' && needs.import.result == 'success')) && (needs.import.result == 'success' || needs.import.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -371,7 +432,7 @@ jobs:
             done
 
       - name: Fail the run if a platform did not build
-        if: needs.build.result != 'success'
+        if: needs.build.result != 'success' && needs.build.result != 'skipped'
         run: |
           echo "::error::at least one platform failed to build; the release carries the others"
           exit 1
