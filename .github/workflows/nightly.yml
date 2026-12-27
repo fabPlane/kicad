@@ -85,6 +85,7 @@ jobs:
       skip: ${{ steps.skip.outputs.skip }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       platforms: ${{ steps.matrix.outputs.platforms }}
+      built: ${{ steps.matrix.outputs.built }}
     steps:
       - name: Check out the sources
         uses: actions/checkout@v4
@@ -127,11 +128,28 @@ jobs:
           PREBUILT_MAC: ${{ inputs.macos_arm64_archive }}
         run: |
           set -euo pipefail
-          if [ -n "$PREBUILT_MAC" ]; then
+          # `built` is what this run compiles, `platforms` what it delivers: an imported
+          # macos-arm64 archive is delivered but not compiled, and may be all there is to do.
+          if [ -z "$PREBUILT_MAC" ]; then
+            out="$(bash "$NIGHTLY_TOOLS/matrix.sh" "$REQUESTED")"
+            built="$(sed -n 's/^platforms=//p' <<<"$out")"
+            platforms="$built"
+          else
             REQUESTED="${REQUESTED:-linux-x86_64,windows-x86_64}"
-            REQUESTED="$(tr ',' '\n' <<<"$REQUESTED" | grep -vx macos-arm64 | paste -sd, -)"
+            REQUESTED="$(tr ', ' '\n\n' <<<"$REQUESTED" | sed '/^$/d; /^macos-arm64$/d' | paste -sd, -)"
+            if [ -n "$REQUESTED" ]; then
+              out="$(bash "$NIGHTLY_TOOLS/matrix.sh" "$REQUESTED")"
+            else
+              out='matrix=[]'
+            fi
+            built="$(sed -n 's/^platforms=//p' <<<"$out")"
+            platforms="${built:+$built }macos-arm64"
           fi
-          bash "$NIGHTLY_TOOLS/matrix.sh" "$REQUESTED" | tee -a "$GITHUB_OUTPUT"
+          {
+            grep '^matrix=' <<<"$out"
+            echo "built=$built"
+            echo "platforms=$platforms"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Skip when the rolling release already carries this commit
         id: skip
@@ -156,7 +174,7 @@ jobs:
   build:
     name: build (${{ matrix.platform }})
     needs: prepare
-    if: needs.prepare.outputs.skip != 'true'
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.built != ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -369,7 +387,7 @@ jobs:
     # A dispatch with `publish` unticked (a check of a branch such as an upstream sync) builds,
     # smoke-tests and uploads the workflow artifacts but never touches the releases consumers
     # pin.  The schedule has no inputs, so it always publishes.
-    if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish) && needs.prepare.outputs.skip != 'true' && needs.build.result != 'cancelled' && needs.build.result != 'skipped' && (needs.import.result == 'success' || needs.import.result == 'skipped')
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish) && needs.prepare.outputs.skip != 'true' && (needs.build.result == 'success' || needs.build.result == 'failure' || (needs.build.result == 'skipped' && needs.import.result == 'success')) && (needs.import.result == 'success' || needs.import.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -414,7 +432,7 @@ jobs:
             done
 
       - name: Fail the run if a platform did not build
-        if: needs.build.result != 'success'
+        if: needs.build.result != 'success' && needs.build.result != 'skipped'
         run: |
           echo "::error::at least one platform failed to build; the release carries the others"
           exit 1
