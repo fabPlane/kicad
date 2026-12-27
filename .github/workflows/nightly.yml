@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Comma-separated subset of linux-x86_64,macos-arm64,macos-x86_64,windows-x86_64 (empty = all)"
+        description: "Comma-separated subset of linux-x86_64,macos-arm64,windows-x86_64 (empty = all)"
         type: string
         default: ""
       publish:
@@ -128,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$PREBUILT_MAC" ]; then
-            REQUESTED="${REQUESTED:-linux-x86_64,macos-x86_64,windows-x86_64}"
+            REQUESTED="${REQUESTED:-linux-x86_64,windows-x86_64}"
             REQUESTED="$(tr ',' '\n' <<<"$REQUESTED" | grep -vx macos-arm64 | paste -sd, -)"
           fi
           bash "$NIGHTLY_TOOLS/matrix.sh" "$REQUESTED" | tee -a "$GITHUB_OUTPUT"

@@ -26,6 +26,13 @@ gh workflow run nightly.yml --repo TensorFleet/kicad --ref main \
   -f ref=<commit> -f force=true -f platforms=linux-x86_64
 ```
 
+Intel Macs are not built since December 2026: Homebrew no longer publishes packages for them,
+so their dependencies would compile from source for hours.
+
+When GitHub has no `macos-15` runner free, `macos_arm64_archive` and `macos_arm64_sha256` take a
+macos-arm64 archive built elsewhere for exactly the commit being published. The archive must be
+on github.com/fabPlane, match the checksum and carry the commit in `kicad-cli/KICAD_COMMIT`.
+
 ## Consumer contract
 
 fab_pcb's CI (and fabdesk) depend on these releases; the following is kept stable, and a
@@ -51,7 +58,6 @@ change to any of it is announced to the consumers first:
 ```
 kicad-cli-<tag>-linux-x86_64.tar.gz      (nightly: kicad-cli-linux-x86_64.tar.gz)
 kicad-cli-<tag>-macos-arm64.tar.gz       (nightly: kicad-cli-macos-arm64.tar.gz)
-kicad-cli-<tag>-macos-x86_64.tar.gz      (nightly: kicad-cli-macos-x86_64.tar.gz)
 kicad-cli-<tag>-windows-x86_64.zip       (nightly: kicad-cli-windows-x86_64.zip)
 SHA256SUMS
 manifest.json
@@ -128,7 +134,7 @@ Runtime requirements:
   container. Everything else is in `lib/` (RUNPATH `$ORIGIN/../lib`). The launcher sets
   `KICAD_STOCK_DATA_HOME` because KiCad compiles its data path in (`/opt/kicad/share/kicad`).
   No display is needed: `kicad-cli` is a `wxAppConsole`.
-- **macOS** (`arm64` and `x86_64`, built on macOS 15 with Homebrew): self-contained
+- **macOS** (`arm64`, built on macOS 15 with Homebrew): self-contained
   (`Frameworks/`), ad-hoc signed, not notarised. Started from a terminal or by another
   process it runs as is; a copy that picked up the quarantine attribute (browser download)
   needs `xattr -dr com.apple.quarantine kicad-cli`. An app that ships it should sign the
@@ -141,6 +147,7 @@ Runtime requirements:
 | File | Purpose |
 |---|---|
 | `matrix.sh` | the platform list (add a runner here) |
+| `import-archive.sh` | verifies and repacks a macos-arm64 archive built elsewhere |
 | `manifest.py` | `build` / `is-current` / `notes` for manifest.json |
 | `archive.sh` | `kicad-cli/` staging tree → tar.gz / zip |
 | `smoke.sh` | `version`, a DRC and an ERC through the kifaces, on files from `qa/data` |

@@ -12,7 +12,6 @@ set -euo pipefail
 ALL=(
   "linux-x86_64   linux   ubuntu-24.04"
   "macos-arm64    macos   macos-15"
-  "macos-x86_64   macos   macos-15-intel"
   "windows-x86_64 windows windows-2022"
 )
 

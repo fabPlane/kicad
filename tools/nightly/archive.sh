@@ -4,7 +4,7 @@
 # Usage: archive.sh <staging dir> <platform> <tag> <out dir>
 #   staging dir   the tree produced by */bundle.* (its basename becomes the top-level
 #                 directory of the archive, i.e. `kicad-cli/`)
-#   platform      linux-x86_64 | macos-arm64 | macos-x86_64 | windows-x86_64
+#   platform      linux-x86_64 | macos-arm64 | windows-x86_64
 #   tag           nightly-<YYYYMMDD>-<sha10>
 #
 # Produces <out dir>/kicad-cli-<tag>-<platform>.tar.gz (zip on Windows; the name is what

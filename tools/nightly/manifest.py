@@ -31,6 +31,10 @@ ENTRYPOINTS = {
 }
 
 
+# Platforms that are no longer built: the rolling manifest stops carrying their last archive.
+RETIRED = {"macos-x86_64"}
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -70,7 +74,8 @@ def cmd_build(args):
         # Rolling release: keep the previous asset of every platform that did not build
         # this time, so `nightly` never loses a platform because one job failed.
         for platform, asset in load(args.merge).get("assets", {}).items():
-            assets.setdefault(platform, asset)
+            if platform not in RETIRED:
+                assets.setdefault(platform, asset)
 
     manifest = {
         "schema": SCHEMA,
